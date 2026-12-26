@@ -82,7 +82,10 @@ jobs:
       - name: Create or update the GitHub release
         shell: bash
         run: |
+          # Release text for players comes from dist/RELEASE_NOTES.md (update it for each release).
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "Siralim Ultimate Accessibility Mod $TAG" --generate-notes
+            gh release create "$TAG" --title "Siralim Ultimate Accessibility Mod $TAG" --notes-file dist/RELEASE_NOTES.md
+          else
+            gh release edit "$TAG" --notes-file dist/RELEASE_NOTES.md
           fi
           gh release upload "$TAG" out/SiralimAccessMod-Setup.exe "out/SiralimAccessMod-$TAG.zip" --clobber

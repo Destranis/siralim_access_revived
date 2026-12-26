@@ -1153,43 +1153,6 @@ static void CycleCategory(int direction) {
     StopGuide();
 }
 
-// - key — guide to the nearest exit/portal (dungeon progression). Re-scans live.
-static void GuideToNearestExit(CInstance* self, CInstance* other) {
-    if (!g_playerPosValid) { SpeakText("Player position unknown"); return; }
-    ScanPOIs(self, other);
-    PrunDeadPOIs(self, other);
-
-    int best = -1;
-    double bestDsq = 1e18;
-    for (int i = 0; i < g_poiCount; i++) {
-        if (g_pois[i].category != CAT_PORTAL) continue;
-        double dsq = PoiDistSq(g_pois[i]);
-        if (dsq < bestDsq) { bestDsq = dsq; best = i; }
-    }
-
-    if (best < 0) { SpeakText("No exits found nearby"); return; }
-
-    POIEntry& poi = g_pois[best];
-    const char* dir = ComputeDirection(g_playerX, g_playerY, poi.x, poi.y);
-    int distTiles = ComputeDistanceTiles(g_playerX, g_playerY, poi.x, poi.y);
-
-    // Sync the browse cursor so [ ] continues from this exit.
-    g_navFilter = CAT_PORTAL;
-    BuildNavList();
-    g_navSel = 0;
-    for (int i = 0; i < g_navListCount; i++) if (g_navList[i] == best) { g_navSel = i; break; }
-
-    const char* pathDir = TargetPOI(self, other, best);
-    const char* stepDir = (pathDir && pathDir[0] && strcmp(pathDir, "here") != 0) ? pathDir : dir;
-
-    static char exitBuf[256];
-    const char* tileWord = (distTiles == 1) ? "tile" : "tiles";
-    snprintf(exitBuf, sizeof(exitBuf), "Nearest exit: %s, %s, %d %s. Go %s",
-        poi.name, dir, distTiles, tileWord, stepDir);
-    SpeakText(exitBuf);
-    DebugLog("Nearest exit: %s (%.0f,%.0f) = %s %d tiles (path=%s)", poi.name, poi.x, poi.y, dir, distTiles, stepDir);
-}
-
 // ============================================================
 // Announce active POI info (backslash key)
 // ============================================================

@@ -4,8 +4,11 @@ Siralim Ultimate Accessibility Mod
 Play Siralim Ultimate with a screen reader (NVDA / Tolk). Menus,
 dialogs, battles, quests, tutorials, character sheets, teleporter
 details, and dungeon navigation are spoken directly from the game
-without OCR. Nearby chests, shrines, portals, and NPCs play spatial
-audio cues, and built-in A* pathfinding steers you around walls.
+without OCR. In the overworld and in realms you can pick a point of
+interest (chests, shrines, portals, NPCs, ...) and the mod navigates
+you there: a stereo audio beacon plays while you are navigating, and
+built-in pathfinding steers it around walls. There are no sounds when
+you are not navigating. The mod does not modify any game files.
 
 Requirements:
 - Siralim Ultimate on Steam (Windows 64-bit)
@@ -49,14 +52,24 @@ General and Help:
   game folder)
 
 Navigation and Exploration (active during overworld/dungeon movement):
-- Right bracket (]): Select next point of interest (nearest first)
-  and start the stereo audio beacon with wall-avoiding guidance
-- Left bracket ([): Select previous point of interest
-- Ctrl + Right bracket (Ctrl+]): Next POI category filter
-- Ctrl + Left bracket (Ctrl+[): Previous POI category filter
-- Minus (-): Guide to nearest unexplored area
-- Backslash (\): Re-announce active POI distance and direction
-- Escape: Stop audio beacon and pathfinding guidance
+- Right bracket (]): Select the next point of interest (the list is
+  sorted nearest first), speak its name, direction and distance, and
+  start navigating to it
+- Left bracket ([): Same, for the previous point of interest
+- Minus (-): Navigate to the closest point of interest in the
+  current category
+- Ctrl + Right bracket (Ctrl+]): Next category filter (All, Exits,
+  NPCs, Chests, ...). Changing the category stops navigation.
+- Ctrl + Left bracket (Ctrl+[): Previous category filter
+- Backslash (\): Re-announce the current point of interest, its
+  distance and direction, and which way you are facing
+- Escape: Stop navigation
+
+While navigating, the beacon beeps until you arrive: stereo panning
+tells you east or west (left = west, right = east), pitch tells you
+north or south (higher = north, lower = south), and the beeps get
+faster as you get closer. Around walls it points to the next corner
+of the path instead of straight at the target. Arrival is announced.
 
 Party, Quests, Realm, and Menus:
 - Equals (=): Read party creature stats
@@ -120,8 +133,9 @@ WHAT IS SUPPORTED
 - Cosmetics (skins, wardrobe, accessories, titles), Card Album,
   Credits Book, Library books, Vendor shop, and Decoration Mode
 - Gambling Dwarf minigames: Keno, Scratch Card, Board Game, and Slots
-- Overworld/Realm audio: 2D stereo beacon (panning for left/right,
-  pitch for north/south, tempo for distance) and ambient POI cues
+- Overworld/Realm navigation to points of interest with the stereo
+  beacon and wall-avoiding pathfinding (sound plays only while
+  navigating)
 
 
 UNINSTALLING

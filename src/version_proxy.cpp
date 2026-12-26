@@ -15491,7 +15491,7 @@ enum NavAction {
     NAV_POI_PREV,       // [
     NAV_CAT_NEXT,       // Ctrl+]
     NAV_CAT_PREV,       // Ctrl+[
-    NAV_UNEXPLORED,     // -
+    NAV_UNEXPLORED,     // - (closest POI in current category, starts navigation)
     NAV_CANCEL,         // Escape (stop beacon/guidance)
     NAV_CREATURE_STATS, // = (read party creature stats)
     NAV_REALM_EFFECTS,  // Ctrl+= (read active temporary realm effects)
@@ -15552,8 +15552,10 @@ static NavAction ProcessInputKeys() {
         } else if (justPressed[0] && g_frameCount - g_keyLastFrame[VK_OEM_4] >= KEY_DEBOUNCE_FRAMES) {
             g_keyLastFrame[VK_OEM_4] = g_frameCount;
             action = NAV_POI_PREV;    // [
+        } else if (justPressed[2] && g_frameCount - g_keyLastFrame[VK_OEM_MINUS] >= KEY_DEBOUNCE_FRAMES) {
+            g_keyLastFrame[VK_OEM_MINUS] = g_frameCount;
+            action = NAV_UNEXPLORED;  // - : navigate to the closest POI in the current category
         } else if (justPressed[3] && g_frameCount - g_keyLastFrame[VK_ESCAPE] >= KEY_DEBOUNCE_FRAMES) {
-            // (The '-' key / "guide to nearest exit" was removed — room exits aren't useful to home in on.)
             g_keyLastFrame[VK_ESCAPE] = g_frameCount;
             action = NAV_CANCEL;      // Escape
         } else if (justPressed[4] && g_frameCount - g_keyLastFrame[VK_OEM_PLUS] >= KEY_DEBOUNCE_FRAMES) {
@@ -16045,7 +16047,9 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
                 if (!uiOpen) CycleCategory(-1);
                 break;
             case NAV_UNEXPLORED:
-                if (!uiOpen) GuideToNearestExit(self, other);
+                // Minus: jump to the closest point of interest in the current category filter
+                // (the [ ] list is sorted nearest first) and start navigating to it.
+                if (!uiOpen) { g_navSel = -1; CyclePOI(self, other, +1); }
                 break;
             case NAV_CANCEL:
                 if (g_beaconActive || g_guideActive || g_pathGuidanceActive) {
@@ -16185,8 +16189,9 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
                     "Accessibility mod keybindings. "
                     "F1: this help. "
                     "Arrow keys: navigate menus. "
-                    "Right bracket: next point of interest, nearest first. "
+                    "Right bracket: next point of interest, nearest first, and navigate to it. "
                     "Left bracket: previous point of interest. "
+                    "Minus: navigate to the closest point of interest in the current category. "
                     "Control plus right bracket: next category filter. "
                     "Control plus left bracket: previous category filter. "
                     "Equals: read party creature stats. "
@@ -16195,7 +16200,7 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
                     "Apostrophe: re-read current quest. "
                     "Control plus apostrophe: re-read the last tutorial. "
                     "Semicolon: read the current menu or teleporter information panel. "
-                    "Escape: stop audio beacon and pathfinding. "
+                    "Escape: stop navigation. "
                     "F12: toggle debug logging."
                 );
                 break;
