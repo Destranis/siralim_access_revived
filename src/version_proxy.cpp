@@ -41,14 +41,14 @@
 // Localization — game language detection and CSV column mapping
 // ============================================================
 
-// CSV column layout: Tag, Notes, English, Japanese, German, French, Spanish,
-// Portuguese, Russian, Italian, Chinese(Trad), Chinese(Simp), Korean, Polish,
-// Ukrainian, Dutch, Turkish
-// Game language IDs (1-based): 1=English, 2=Japanese, ..., 15=Turkish
-// CSV column for language ID N = N + 1 (language 1 = col 2, language 2 = col 3, etc.)
+// CSV column layout: Tag(0), Notes(1), English(2), Japanese(3), German(4), French(5), Spanish(6),
+// Portuguese(7), Russian(8), Italian(9), Chinese(Trad)(10), Chinese(Simp)(11), Korean(12), Polish(13),
+// Ukrainian(14), Dutch(15), Turkish(16).
+// global.language holds the string code ("en", "de", "zh-Hant", ...); see kLanguages in realm_format.h.
 
-static int g_gameLanguageId = 0;  // 0 = not yet detected, 1-15 = detected language
-static int g_gameLanguageCol = 2; // CSV column index for current language (default = English)
+static int  g_gameLanguageId = 0;       // 0 = not yet detected, 1-15 = picker slot
+static int  g_gameLanguageCol = 2;      // CSV column index for current language (default = English)
+static char g_gameLanguageCode[16] = ""; // current global.language string code
 static bool g_languageDetected = false;
 
 // Get the CSV column index to read for the current game language
@@ -150,7 +150,7 @@ static void LoadCreatureNames() {
 
 // Look up creature name by ID (0-based index into L_CRIT_ entries)
 static const char* GetCreatureName(int creatureId) {
-    if (!g_creatureNamesLoaded) LoadCreatureNames();
+    if (!g_creatureNamesLoaded || g_creatureNamesLangCol != GetLanguageColumn()) LoadCreatureNames();
     if (creatureId >= 0 && creatureId < g_creatureNameCount && g_creatureNames[creatureId][0]) {
         return g_creatureNames[creatureId];
     }
@@ -433,7 +433,7 @@ static void LoadLocalizedSpecData() {
 
 // Get localized style text for a spec (by gameId, 1-based)
 static const char* GetLocalizedSpecStyle(int gameId) {
-    if (!g_localSpecLoaded) LoadLocalizedSpecData();
+    if (!g_localSpecLoaded || g_localSpecLangCol != GetLanguageColumn()) LoadLocalizedSpecData();
     if (gameId >= 1 && gameId <= 43 && g_localSpecStyles[gameId - 1][0]) {
         return g_localSpecStyles[gameId - 1];
     }
@@ -444,7 +444,7 @@ static const char* GetLocalizedSpecStyle(int gameId) {
 
 // Get localized desc text for a spec (by gameId, 1-based)
 static const char* GetLocalizedSpecDesc(int gameId) {
-    if (!g_localSpecLoaded) LoadLocalizedSpecData();
+    if (!g_localSpecLoaded || g_localSpecLangCol != GetLanguageColumn()) LoadLocalizedSpecData();
     if (gameId >= 1 && gameId <= 43 && g_localSpecDescs[gameId - 1][0]) {
         return g_localSpecDescs[gameId - 1];
     }
@@ -1956,25 +1956,8 @@ static int g_objIdx_battletargetselector = -1;  // obj_battletargetselector (In-
 static int g_objIdx_Control = -1;               // obj_Control (Realm controller — holds realm god .name)
 static int g_lastQuestPollFrame = 0;            // last frame we polled quest data
 
-// Language id -> name. AUTHORITATIVE order = ui.csv column order = the game's own language-id
-// order (id 1 = English ... 15 = Turkish), which also matches g_gameLanguageCol (col = id + 1).
-// Proven by the [LANGDUMP] run: obj_languagechoose.items[i] holds the Scribble token "[lanI]"
-// (slot 1 = "[lanhl1]" = highlighted lan 1), so slot i -> language id i. A previous "fix" wrongly
-// rotated English to the end; that rotation was the jumbled-order bug the user reported.
-static const char* g_languageNames[] = {
-    "English", "Japanese", "German", "French",
-    "Spanish", "Portuguese", "Russian", "Italian",
-    "Chinese Traditional", "Chinese Simplified", "Korean", "Polish",
-    "Ukrainian", "Dutch", "Turkish"
-};
-static const int g_languageCount = sizeof(g_languageNames) / sizeof(g_languageNames[0]);
-
-// Lookup language name by 1-based selection index
-static const char* GetLanguageName(int selIndex) {
-    int idx = selIndex - 1; // convert 1-based to 0-based
-    if (idx >= 0 && idx < g_languageCount) return g_languageNames[idx];
-    return NULL;
-}
+// Language tables & lookup helpers (kLanguages, GetLanguageName, FindLanguageByCode,
+// GetLanguageNameByCode, GetLanguageCsvColByCode) live in realm_format.h.
 static char g_lastFloatingText[256] = "";       // last spoken floating text (deduplicate on cleaned text)
 static int g_lastFloatingTextFrame = 0;         // frame when last floating text was spoken
 static double g_lastFloatingInstId = -1;        // legacy last spoken obj_floatingtext instId
@@ -2782,8 +2765,8 @@ static std::string MenuOptionValueText(double instId, int menuState, int slotIdx
                     return readOnOff("smooth_font", false);
                 case 3: { // Language
                     if (!GlobalExists("language")) return std::string();
-                    int langId = (int)ReadGlobalReal("language", 0.0);
-                    const char* ln = GetLanguageName(langId);
+                    const char* code = ReadGlobalString(g_savedSelf, g_savedOther, "language");
+                    const char* ln = GetLanguageNameByCode(code);
                     return (ln && ln[0]) ? std::string(ln) : std::string();
                 }
                 case 4: // Weather Effects
@@ -15989,33 +15972,31 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
             }
         }
 
-        // Detect game language (once)
-        if (!g_languageDetected) {
-            // Try common global variable names for the language setting
-            const char* langVarNames[] = { "language", "lang", "current_language", "languageID", "Language" };
-            for (int lv = 0; lv < 5; lv++) {
-                double langVal = ReadGlobalReal(self, other, langVarNames[lv]);
-                if (langVal >= 1 && langVal <= 15) {
-                    g_gameLanguageId = (int)langVal;
-                    g_gameLanguageCol = g_gameLanguageId + 1; // language 1=English=col 2, etc.
+        // Detect and track game language (global.language is a string code like "en", "de", "zh-Hant").
+        // Polls immediately until detected, then every 30 frames to catch mid-session language changes.
+        if (!g_languageDetected || (g_frameCount % 30 == 0)) {
+            const char* langCode = ReadGlobalString(self, other, "language");
+            if (langCode && langCode[0]) {
+                if (strcmp(langCode, g_gameLanguageCode) != 0) {
+                    const LanguageInfo* info = FindLanguageByCode(langCode);
+                    strncpy(g_gameLanguageCode, langCode, sizeof(g_gameLanguageCode) - 1);
+                    g_gameLanguageCode[sizeof(g_gameLanguageCode) - 1] = '\0';
+                    g_gameLanguageId = info ? info->pickerSlot : 1;
+                    g_gameLanguageCol = info ? info->csvCol : 2;
                     g_languageDetected = true;
-                    LogMsg("Game language detected: ID=%d col=%d (%s) via global '%s'",
-                        g_gameLanguageId, g_gameLanguageCol,
-                        (g_gameLanguageId >= 1 && g_gameLanguageId <= g_languageCount) ? g_languageNames[g_gameLanguageId - 1] : "?",
-                        langVarNames[lv]);
-                    // Reload localized data with correct language
+                    LogMsg("Game language detected: code=\"%s\" slot=%d col=%d (%s)",
+                        g_gameLanguageCode, g_gameLanguageId, g_gameLanguageCol,
+                        info ? info->name : "unknown->English");
+                    // Invalidate localized CSV caches so names reload in the new language
                     g_creatureNamesLoaded = false;
+                    g_godNamesLoaded = false;
+                    g_classNamesLoaded = false;
                     g_localSpecLoaded = false;
-                    break;
+                    g_tutCsvLoaded = false;
                 }
-            }
-            if (!g_languageDetected) {
-                // Didn't find a global — will try again next frame
-                // After 300 frames (5 seconds), give up and use English
-                if (g_frameCount - g_probeFrame > 300) {
-                    g_languageDetected = true;
-                    LogMsg("Language detection: no global found, defaulting to English");
-                }
+            } else if (!g_languageDetected && (g_frameCount - g_probeFrame > 300)) {
+                g_languageDetected = true;
+                LogMsg("Language detection: global.language not found, defaulting to English");
             }
         }
 

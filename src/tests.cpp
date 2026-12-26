@@ -43,11 +43,17 @@ static int g_testsFailed = 0;
     } \
 } while(0)
 
+static bool CheckStrEq(const char* a, const char* b, int line) {
+    if (a == NULL && b == NULL) return true;
+    if (a == NULL || b == NULL || strcmp(a, b) != 0) {
+        printf("FAIL\n    Line %d: \"%s\" != \"%s\"\n", line, a ? a : "(null)", b ? b : "(null)");
+        return false;
+    }
+    return true;
+}
+
 #define ASSERT_STR_EQ(a, b) do { \
-    const char* _a = (a); const char* _b = (b); \
-    if (_a == NULL && _b == NULL) break; \
-    if (_a == NULL || _b == NULL || strcmp(_a, _b) != 0) { \
-        printf("FAIL\n    Line %d: \"%s\" != \"%s\"\n", __LINE__, _a ? _a : "(null)", _b ? _b : "(null)"); \
+    if (!CheckStrEq((a), (b), __LINE__)) { \
         g_testsFailed++; \
         g_testsPassed--; \
         return; \
@@ -2082,41 +2088,65 @@ TEST(spec_desc_lookup) {
 }
 
 // ============================================================
-// Language name lookup
+// Language name lookup & global.language code mapping (from realm_format.h)
+// Verified against obj_languagechoose_Step_0, scr_LanguageImport, and ui.csv.
 // ============================================================
 
-// Language order matches game's menuSelected (CSV col 3+): 1=Japanese, ..., 15=English
-static const char* g_languageNames[] = {
-    "Japanese", "German", "French", "Spanish",
-    "Portuguese", "Russian", "Italian", "Chinese Traditional",
-    "Chinese Simplified", "Korean", "Polish", "Ukrainian",
-    "Dutch", "Turkish", "English"
-};
-static const int g_languageCount = sizeof(g_languageNames) / sizeof(g_languageNames[0]);
-
-// 1-based selection index (matches game's menuSelected)
-static const char* GetLanguageName(int selIndex) {
-    int idx = selIndex - 1;
-    if (idx >= 0 && idx < g_languageCount) return g_languageNames[idx];
-    return NULL;
+TEST(language_picker_order_all_15) {
+    ASSERT_STR_EQ(GetLanguageName(1),  "English");
+    ASSERT_STR_EQ(GetLanguageName(2),  "French");
+    ASSERT_STR_EQ(GetLanguageName(3),  "Spanish");
+    ASSERT_STR_EQ(GetLanguageName(4),  "German");
+    ASSERT_STR_EQ(GetLanguageName(5),  "Italian");
+    ASSERT_STR_EQ(GetLanguageName(6),  "Portuguese");
+    ASSERT_STR_EQ(GetLanguageName(7),  "Dutch");
+    ASSERT_STR_EQ(GetLanguageName(8),  "Polish");
+    ASSERT_STR_EQ(GetLanguageName(9),  "Turkish");
+    ASSERT_STR_EQ(GetLanguageName(10), "Russian");
+    ASSERT_STR_EQ(GetLanguageName(11), "Ukrainian");
+    ASSERT_STR_EQ(GetLanguageName(12), "Japanese");
+    ASSERT_STR_EQ(GetLanguageName(13), "Korean");
+    ASSERT_STR_EQ(GetLanguageName(14), "Chinese Traditional");
+    ASSERT_STR_EQ(GetLanguageName(15), "Chinese Simplified");
 }
 
-TEST(language_name_japanese) {
-    // Index 1 = Japanese (game's menuSelected order, matches CSV col 3+)
-    ASSERT_STR_EQ(GetLanguageName(1), "Japanese");
-}
-
-TEST(language_name_german) {
-    ASSERT_STR_EQ(GetLanguageName(2), "German");
-}
-
-TEST(language_name_english) {
-    // English is last in the language chooser (index 15)
-    ASSERT_STR_EQ(GetLanguageName(15), "English");
-}
-
-TEST(language_name_turkish) {
-    ASSERT_STR_EQ(GetLanguageName(14), "Turkish");
+TEST(language_code_to_name_and_csv_col) {
+    ASSERT_STR_EQ(GetLanguageNameByCode("en"),      "English");
+    ASSERT_INT_EQ(GetLanguageCsvColByCode("en"),    2);
+    ASSERT_STR_EQ(GetLanguageNameByCode("ja"),      "Japanese");
+    ASSERT_INT_EQ(GetLanguageCsvColByCode("ja"),    3);
+    ASSERT_STR_EQ(GetLanguageNameByCode("de"),      "German");
+    ASSERT_INT_EQ(GetLanguageCsvColByCode("de"),    4);
+    ASSERT_STR_EQ(GetLanguageNameByCode("fr"),      "French");
+    ASSERT_INT_EQ(GetLanguageCsvColByCode("fr"),    5);
+    ASSERT_STR_EQ(GetLanguageNameByCode("es"),      "Spanish");
+    ASSERT_INT_EQ(GetLanguageCsvColByCode("es"),    6);
+    ASSERT_STR_EQ(GetLanguageNameByCode("pt"),      "Portuguese");
+    ASSERT_INT_EQ(GetLanguageCsvColByCode("pt"),    7);
+    ASSERT_STR_EQ(GetLanguageNameByCode("ru"),      "Russian");
+    ASSERT_INT_EQ(GetLanguageCsvColByCode("ru"),    8);
+    ASSERT_STR_EQ(GetLanguageNameByCode("it"),      "Italian");
+    ASSERT_INT_EQ(GetLanguageCsvColByCode("it"),    9);
+    ASSERT_STR_EQ(GetLanguageNameByCode("zh-Hant"), "Chinese Traditional");
+    ASSERT_INT_EQ(GetLanguageCsvColByCode("zh-Hant"), 10);
+    ASSERT_STR_EQ(GetLanguageNameByCode("zh-Hans"), "Chinese Simplified");
+    ASSERT_INT_EQ(GetLanguageCsvColByCode("zh-Hans"), 11);
+    ASSERT_STR_EQ(GetLanguageNameByCode("ko"),      "Korean");
+    ASSERT_INT_EQ(GetLanguageCsvColByCode("ko"),    12);
+    ASSERT_STR_EQ(GetLanguageNameByCode("pl"),      "Polish");
+    ASSERT_INT_EQ(GetLanguageCsvColByCode("pl"),    13);
+    ASSERT_STR_EQ(GetLanguageNameByCode("uk"),      "Ukrainian");
+    ASSERT_INT_EQ(GetLanguageCsvColByCode("uk"),    14);
+    ASSERT_STR_EQ(GetLanguageNameByCode("nl"),      "Dutch");
+    ASSERT_INT_EQ(GetLanguageCsvColByCode("nl"),    15);
+    ASSERT_STR_EQ(GetLanguageNameByCode("tr"),      "Turkish");
+    ASSERT_INT_EQ(GetLanguageCsvColByCode("tr"),    16);
+    // Unknown / null codes safely fall back to NULL name and col 2 (English)
+    ASSERT_NULL(GetLanguageNameByCode(NULL));
+    ASSERT_NULL(GetLanguageNameByCode(""));
+    ASSERT_NULL(GetLanguageNameByCode("xx"));
+    ASSERT_INT_EQ(GetLanguageCsvColByCode(NULL), 2);
+    ASSERT_INT_EQ(GetLanguageCsvColByCode("xx"), 2);
 }
 
 TEST(language_name_zero) {
@@ -2133,13 +2163,19 @@ TEST(language_name_out_of_range) {
 }
 
 TEST(language_count) {
-    ASSERT_INT_EQ(g_languageCount, 15);
+    ASSERT_INT_EQ(kLanguageCount, 15);
 }
 
 TEST(language_name_all_non_null) {
-    for (int i = 1; i <= g_languageCount; i++) {
+    bool seenCol[17] = {};
+    for (int i = 1; i <= kLanguageCount; i++) {
         ASSERT_NOT_NULL(GetLanguageName(i));
         ASSERT(strlen(GetLanguageName(i)) > 0);
+        ASSERT_INT_EQ(kLanguages[i - 1].pickerSlot, i);
+        int col = kLanguages[i - 1].csvCol;
+        ASSERT(col >= 2 && col <= 16);
+        ASSERT(!seenCol[col]);
+        seenCol[col] = true;
     }
 }
 
@@ -3710,10 +3746,8 @@ int main() {
     RUN_TEST(creature_name_invalid);
 
     printf("\n[Language Name Lookup]\n");
-    RUN_TEST(language_name_japanese);
-    RUN_TEST(language_name_german);
-    RUN_TEST(language_name_english);
-    RUN_TEST(language_name_turkish);
+    RUN_TEST(language_picker_order_all_15);
+    RUN_TEST(language_code_to_name_and_csv_col);
     RUN_TEST(language_name_zero);
     RUN_TEST(language_name_negative);
     RUN_TEST(language_name_out_of_range);

@@ -3,6 +3,7 @@
 // and active temporary realm effects (global.realmboosts / global.realmboosts_param).
 // Kept header-only and runtime-independent so tests.cpp can exercise every branch directly.
 
+#include <cstring>
 #include <string>
 #include <utility>
 #include <vector>
@@ -2175,4 +2176,69 @@ static inline CloudPanelInfo CloudPanelForState(int state) {
         default: return { "L_CLOUD_SAVING_TITLE", "Cloud Saving", "L_CLOUD_EXPLAIN", "",
                           "items", "itemSelected", false };
     }
+}
+
+// ============================================================
+// Language picker (obj_languagechoose) & localization code mapping.
+// Verified from gml_Object_obj_languagechoose_Step_0 (menuSelected 1..15 -> scr_SetLanguage code),
+// gml_Script_scr_LanguageImport (code -> CSV column), localization/ui.csv header, and live in-game
+// testing across all 15 slots.
+// IMPORTANT: obj_languagechoose slot order is DIFFERENT from localization/*.csv column order!
+//   - obj_languagechoose items[1..15] use [lan1]..[lan15] in pickerSlot order (1=en, 2=fr, 3=es, 4=de, ...).
+//   - global.language stores the string code ("en", "fr", "de", "zh-Hant", ...), NOT an integer.
+//   - localization/*.csv columns are 0=Tag, 1=Notes, 2=English, 3=Japanese, 4=German, 5=French, ...
+// ============================================================
+struct LanguageInfo {
+    int         pickerSlot; // 1..15 in obj_languagechoose ([lan1]..[lan15], menuSelected)
+    const char* code;       // string stored in global.language
+    int         csvCol;     // 0-based column index in localization/*.csv (2..16)
+    const char* name;       // English display name for TTS
+};
+
+static const LanguageInfo kLanguages[] = {
+    {  1, "en",      2,  "English"             },
+    {  2, "fr",      5,  "French"              },
+    {  3, "es",      6,  "Spanish"             },
+    {  4, "de",      4,  "German"              },
+    {  5, "it",      9,  "Italian"             },
+    {  6, "pt",      7,  "Portuguese"          },
+    {  7, "nl",      15, "Dutch"               },
+    {  8, "pl",      13, "Polish"              },
+    {  9, "tr",      16, "Turkish"             },
+    { 10, "ru",      8,  "Russian"             },
+    { 11, "uk",      14, "Ukrainian"           },
+    { 12, "ja",      3,  "Japanese"            },
+    { 13, "ko",      12, "Korean"              },
+    { 14, "zh-Hant", 10, "Chinese Traditional" },
+    { 15, "zh-Hans", 11, "Chinese Simplified"  },
+};
+static const int kLanguageCount = (int)(sizeof(kLanguages) / sizeof(kLanguages[0]));
+
+// Lookup language display name by 1-based obj_languagechoose slot / [lanN] token id.
+static inline const char* GetLanguageName(int pickerSlot) {
+    if (pickerSlot >= 1 && pickerSlot <= kLanguageCount) {
+        return kLanguages[pickerSlot - 1].name;
+    }
+    return nullptr;
+}
+
+// Lookup LanguageInfo by global.language string code (e.g. "de", "zh-Hant").
+static inline const LanguageInfo* FindLanguageByCode(const char* code) {
+    if (!code || !code[0]) return nullptr;
+    for (int i = 0; i < kLanguageCount; i++) {
+        if (std::strcmp(kLanguages[i].code, code) == 0) return &kLanguages[i];
+    }
+    return nullptr;
+}
+
+// Lookup English display name by global.language string code.
+static inline const char* GetLanguageNameByCode(const char* code) {
+    const LanguageInfo* info = FindLanguageByCode(code);
+    return info ? info->name : nullptr;
+}
+
+// Lookup 0-based CSV column index by global.language string code (defaults to 2 = English).
+static inline int GetLanguageCsvColByCode(const char* code) {
+    const LanguageInfo* info = FindLanguageByCode(code);
+    return info ? info->csvCol : 2;
 }
