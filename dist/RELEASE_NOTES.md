@@ -13,13 +13,9 @@ Press F1 in-game to hear all mod keys. The README installed next to the mod has 
 
 ## What's new
 
-- Achievements: every achievement in a category is now one list. Up and Down step through all
-  of them ("N of total") across pages, Home and End jump to the first and last, Space re-reads.
-  Each achievement is read once, without repeats, and names like "Becoming a Monk" and
-  "Avatar of ..." are read in full.
-- Perks: the number of unspent Perk Points is announced when you open the Perks screen.
-- God Blessings: unlocked blessings can be read at God Altars and in the Codex (press E on a
-  god). Up and Down step through them, Home and End jump, Space re-reads. The Codex god list
-  now also tells you your Favor Rank with each god.
-- Teleporter: with only one realm in the list, Up and Down read it again.
-- Minus key: navigates to the closest point of interest in the current category.
+- Language selection menu: fixed mismatched language names so every language in the list now
+  matches the language that actually gets selected.
+- Options - Display - Language: now announces your currently selected language.
+- Localization: fixed language detection so creature names, specialization descriptions, god
+  names, class names, and tutorial text load in your chosen language (including when switching
+  languages in-game).
