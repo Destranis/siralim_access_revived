@@ -1,0 +1,88 @@
+name: Build release
+
+# Runs when a version tag (v1.0, v1.1, ...) is pushed, or when a release is published on GitHub.
+# Builds version.dll from source, runs the test suites, and attaches to the release:
+#   - SiralimAccessMod-Setup.exe   (installer: finds the game through Steam, installs / updates)
+#   - SiralimAccessMod-<tag>.zip   (the same files for a manual install)
+on:
+  push:
+    tags: ['v*']
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to (re)build, e.g. v1.0'
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.release.tag_name || github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      TAG: ${{ github.event.release.tag_name || github.event.inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Set up MinGW-w64 (UCRT64)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-binutils
+
+      - name: Build version.dll and run tests
+        shell: msys2 {0}
+        run: |
+          set -e
+          VER="${TAG#v}"
+          cd src
+          g++ -std=c++17 -O2 -shared -static -static-libgcc -static-libstdc++ -DWIN32 -D_WINDOWS \
+              -DMOD_VERSION="\"$VER\"" -o version.dll version_proxy.cpp \
+              -lwinmm -luser32 -ladvapi32 -lversion
+          # The shipped DLL must not depend on the MinGW runtime DLLs.
+          if objdump -p version.dll | grep -iE "libgcc|libstdc|libwinpthread"; then
+            echo "version.dll depends on MinGW runtime DLLs"; exit 1
+          fi
+          g++ -std=c++17 -O2 -o graph_tests.exe graph_tests.cpp && ./graph_tests.exe
+          g++ -std=c++17 -O2 -o nav_tests.exe nav_tests.cpp && ./nav_tests.exe
+          g++ -std=c++17 -O2 -DWIN32 -D_WINDOWS -o tests.exe tests.cpp -lwinmm && ./tests.exe
+
+      - name: Stage files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force stage, out | Out-Null
+          Copy-Item src\version.dll, redist\Tolk.dll, redist\nvdaControllerClient64.dll, dist\README.txt stage\
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          $ver = $env:TAG.TrimStart('v')
+          & $iscc /Q "/DAppVersion=$ver" installer\SiralimAccessMod.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build zip
+        shell: pwsh
+        run: |
+          Compress-Archive -Path stage\* -DestinationPath "out\SiralimAccessMod-$env:TAG.zip" -Force
+
+      - name: Create or update the GitHub release
+        shell: bash
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "Siralim Ultimate Accessibility Mod $TAG" --generate-notes
+          fi
+          gh release upload "$TAG" out/SiralimAccessMod-Setup.exe "out/SiralimAccessMod-$TAG.zip" --clobber

@@ -1,0 +1,145 @@
+Siralim Ultimate Accessibility Mod
+===================================
+
+Play Siralim Ultimate with a screen reader (NVDA / Tolk). Menus,
+dialogs, battles, quests, tutorials, character sheets, teleporter
+details, and dungeon navigation are spoken directly from the game
+without OCR. Nearby chests, shrines, portals, and NPCs play spatial
+audio cues, and built-in A* pathfinding steers you around walls.
+
+Requirements:
+- Siralim Ultimate on Steam (Windows 64-bit)
+- NVDA screen reader (running before launching the game)
+
+
+INSTALLATION
+============
+
+Easiest: the installer
+1. Download SiralimAccessMod-Setup.exe from the latest release:
+   https://github.com/Destranis/siralim_access_revived/releases/latest
+2. Close the game, run the installer, and follow the steps. It finds
+   your Siralim Ultimate folder through Steam automatically (you can
+   change it on the folder page if needed).
+3. Start NVDA first, then launch Siralim Ultimate through Steam.
+   You should hear "Siralim accessibility mod version ... loaded".
+
+To update later, download and run the newest installer; it installs
+over the old version in place.
+
+Manual install (zip)
+1. Copy these 3 files from the zip into your Siralim Ultimate game
+   folder:
+   - version.dll
+   - Tolk.dll
+   - nvdaControllerClient64.dll
+
+   To find your game folder in Steam: right-click Siralim Ultimate,
+   choose Properties, Installed Files, then Browse. Usually:
+   C:\Program Files (x86)\Steam\steamapps\common\Siralim Ultimate
+2. Start NVDA first, then launch Siralim Ultimate through Steam.
+
+
+HOTKEYS (the game's own controls continue to work normally)
+===========================================================
+
+General and Help:
+- F1: Speak all mod keybindings
+- F12: Toggle debug logging (writes accessibility_proxy.log in the
+  game folder)
+
+Navigation and Exploration (active during overworld/dungeon movement):
+- Right bracket (]): Select next point of interest (nearest first)
+  and start the stereo audio beacon with wall-avoiding guidance
+- Left bracket ([): Select previous point of interest
+- Ctrl + Right bracket (Ctrl+]): Next POI category filter
+- Ctrl + Left bracket (Ctrl+[): Previous POI category filter
+- Minus (-): Guide to nearest unexplored area
+- Backslash (\): Re-announce active POI distance and direction
+- Escape: Stop audio beacon and pathfinding guidance
+
+Party, Quests, Realm, and Menus:
+- Equals (=): Read party creature stats
+- Ctrl + Equals (Ctrl+=): Read active temporary realm effects
+  (with duration and condition descriptions)
+- Apostrophe ('): Re-read current quest and objective
+- Ctrl + Apostrophe (Ctrl+'): Re-read the last tutorial popup
+- Semicolon (;): Read the active menu or teleporter information panel
+  (biome, god, enemy level, instability, realm properties, and resources)
+
+Screen-Specific Reading Controls:
+- Tutorial popups: Up/Down (or W/S) steps paragraph by paragraph,
+  Left/Home (or A) jumps to the full tutorial, Space/Right (or D)
+  re-reads the current paragraph.
+- Achievements browser: Up/Down (or W/S) steps through every
+  achievement in the category as one list ("N of total"), Home/End
+  jump to the first or last, Space re-reads. Left/Right (or A/D)
+  still change the game's page and jump to its first achievement.
+- God Blessings (God Altar, or E on a god in Codex, Blessings of the
+  Gods): Up/Down (or W/S) steps through each unlocked blessing,
+  Home/End jump, Space re-reads, Left/Right change pages.
+- Battle History / Combat Log: Up/Down (or W/S) moves entry by entry,
+  Left/Right or PageUp/PageDown jumps pages, Home/End jumps to the
+  first or last entry.
+
+
+WHAT IS SUPPORTED
+=================
+
+- Title menu, Save slots, Language picker, and Specialization chooser
+- Main Menu and Options submenus (with live setting values)
+- Character Menu right-hand panels: Status (name, specialization,
+  play time, Fortune, Realm Item Bonus), Projects (progress, required
+  items, creature parts, arcane dust, cancel confirm), Gods/Favor
+  (ranks and XP), Bounties (target, depth, guild, runes), Guild
+  Reputation (all 5 guilds), and Achievements summaries
+- Character sub-screens: Perks, Anointments, Mastery, and the
+  Achievements browser
+- Creatures Menu and Creature Sheets: stats, classes, races,
+  personalities with stat-growth descriptions (40% / 20% / neutral),
+  traits, artifacts, relics, spell gems, and macros
+- Inventory, Blacksmith (Forge and Upgrade), Spell Gem Crafting and
+  Equipping, Bestiary (Stats, Lore, Knowledge), Codex, Blessings,
+  and Artifact/Reward boxes
+- Teleporter (Realm Selector): real realm names, depth, instability,
+  biome god, enemy level, and visible realm properties
+- Battles: turn/action menus, spell book, target selection, creature
+  inspection (stats, stat changes, buffs/debuffs, traits, personality),
+  damage/healing floating text, battle log messages, and victory screen
+- NPC question popups, Save Game, Cloud Storage (import / export /
+  Cloud ID), and the corrupt save warning
+- Summoning, Fusion, and the Menagerie (deposit, withdraw, groups,
+  release, lock)
+- Blacksmith (brand, salvage, etch), Enchanter (transmute, enchant,
+  disenchant), Nether Stones, Resource Conversion, and Transmogrify
+- Endgame: Gate of the Gods, Fame, Godforge, Reliquary, Anointments,
+  Divination Candle, Bounties and Runes, Projects, Arena draft, and
+  Tavern Brawl bans
+- Macros, Item Sets, Hotkey bindings, Ironman / Menagerie Duel /
+  Battle Effect toggles, and the Quest Log
+- Cosmetics (skins, wardrobe, accessories, titles), Card Album,
+  Credits Book, Library books, Vendor shop, and Decoration Mode
+- Gambling Dwarf minigames: Keno, Scratch Card, Board Game, and Slots
+- Overworld/Realm audio: 2D stereo beacon (panning for left/right,
+  pitch for north/south, tempo for distance) and ambient POI cues
+
+
+UNINSTALLING
+============
+
+If you used the installer: open Windows Settings, Apps, Installed
+apps, and uninstall "Siralim Ultimate Accessibility Mod".
+
+If you installed manually: delete version.dll, Tolk.dll, and
+nvdaControllerClient64.dll from your Siralim Ultimate game folder.
+
+
+TROUBLESHOOTING
+===============
+
+- No speech: Make sure NVDA is running before launching the game.
+- Need to report a bug: Press F12 in-game to turn on debug logging,
+  reproduce the issue, and share accessibility_proxy.log from your
+  game folder.
+- Safe proxy design: version.dll is a standalone static DLL proxy and
+  does not modify SiralimUltimate.exe or any game files.

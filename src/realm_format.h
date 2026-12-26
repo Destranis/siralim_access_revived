@@ -1,0 +1,2178 @@
+#pragma once
+// Pure-logic formatting helpers for the Teleportation Shrine (obj_realmselector)
+// and active temporary realm effects (global.realmboosts / global.realmboosts_param).
+// Kept header-only and runtime-independent so tests.cpp can exercise every branch directly.
+
+#include <string>
+#include <utility>
+#include <vector>
+
+// Map (page, altsPerPage, altSelected, oldAlts) to the 1-based index into obj_realmselector.alts[].
+// Verified from obj_realmselector_Draw_64 (0x14743b22d..0x147443747) and KeyPress_83 (0x14744723e..0x14744731c):
+//   - alts[0] = total entries (1 + newalts[0])
+//   - alts[1] = Random Realm sentinel
+//   - alts[2..] = biome IDs from scr_GetAlterations(realnum, 0)
+//   - If oldAlts == -1 (forced story depth): Draw_64 displays ONLY alts[2], and KeyPress_83 locks altselected = 1.
+//   - If oldAlts != -1 (normal multi-realm depth) and page == 1 and altSelected == 1: displays Random Realm (returns -1).
+//   - Otherwise: c = (page - 1) * altsPerPage + altSelected.
+static inline int ResolveRealmSelectorSlotIndex(int page, int altsPerPage, int altSelected, int oldAlts) {
+    if (altSelected < 1) return -2;
+    if (oldAlts == -1) return 2;
+    if (page <= 1 && altSelected == 1) return -1; // Random Realm
+    if (page < 1) page = 1;
+    if (altsPerPage < 1) altsPerPage = 10;
+    return (page - 1) * altsPerPage + altSelected;
+}
+
+// Format a single highlighted teleporter realm choice for speech.
+static inline std::string FormatRealmSelectorChoice(
+    bool isRandom,
+    const std::string& biomeName,
+    const std::string& godName,
+    bool isStoryFixed,
+    int altSelected,
+    int onPage,
+    int page,
+    int totalPages,
+    bool announcePage)
+{
+    std::string out;
+    if (announcePage && totalPages > 1 && page >= 1) {
+        out += "Page " + std::to_string(page) + " of " + std::to_string(totalPages) + ". ";
+    }
+    if (isRandom) {
+        out += "Random Realm, free";
+    } else {
+        out += !biomeName.empty() ? biomeName : ("Realm " + std::to_string(altSelected));
+        if (!godName.empty()) {
+            out += ", God: " + godName;
+        }
+        if (isStoryFixed) {
+            out += ", free";
+        }
+    }
+    if (isStoryFixed) {
+        out += ", 1 of 1";
+    } else if (onPage > 1 && altSelected >= 1) {
+        out += ", " + std::to_string(altSelected) + " of " + std::to_string(onPage);
+    }
+    return out;
+}
+
+// Compute how many entries from global.telerealmprops[1..totalRolled] are actually
+// active and displayed on obj_realmselector.
+// Verified from obj_realmselector_Draw_64 (0x14743d015..0x14743d035) and
+// obj_realmselector_KeyPress_69 (0x14744cd8b..0x14744cda1):
+//   The game pre-rolls 5 candidate properties in global.telerealmprops[1..5],
+//   but both Draw_64 and KeyPress_69 break out of the loop once `i > instability`.
+//   At instability == 0, ZERO properties are shown or applied.
+static inline int CountVisibleTeleporterRealmProperties(int totalRolled, int instability) {
+    if (totalRolled <= 0 || instability <= 0) return 0;
+    return (instability < totalRolled) ? instability : totalRolled;
+}
+
+// Group identical non-empty realm effect strings in order of appearance, counting stacks.
+static inline std::vector<std::pair<std::string, int>> GroupRealmEffects(const std::vector<std::string>& rawEffects) {
+    std::vector<std::pair<std::string, int>> grouped;
+    for (const auto& eff : rawEffects) {
+        if (eff.empty()) continue;
+        bool found = false;
+        for (auto& kv : grouped) {
+            if (kv.first == eff) {
+                kv.second++;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            grouped.push_back({ eff, 1 });
+        }
+    }
+    return grouped;
+}
+
+// Format grouped active temporary realm effects for speech (mirrors obj_minimap_Draw_64 stack display).
+static inline std::string FormatActiveRealmEffects(const std::vector<std::pair<std::string, int>>& grouped) {
+    if (grouped.empty()) {
+        return "No active temporary realm effects.";
+    }
+    int totalStacks = 0;
+    for (const auto& kv : grouped) totalStacks += kv.second;
+
+    std::string out;
+    if (grouped.size() == 1 && totalStacks == 1) {
+        out = "1 active realm effect: ";
+    } else if (grouped.size() == 1) {
+        out = "1 active realm effect: ";
+    } else {
+        out = std::to_string(grouped.size()) + " active realm effects: ";
+    }
+
+    for (size_t i = 0; i < grouped.size(); i++) {
+        if (i > 0) out += ". ";
+        out += grouped[i].first;
+        if (grouped[i].second > 1) {
+            out += " x" + std::to_string(grouped[i].second);
+        }
+    }
+    if (!out.empty() && out.back() != '.') out += ".";
+    return out;
+}
+
+// Rich entry for an active temporary realm boost (name + optional condition description + duration).
+// Siralim Ultimate has no per-battle counter on global.realmboosts: boosts either expire after
+// the next battle (scr_RemoveNextBattleRealmBoosts, text starts with "Next battle" / "Next non-boss battle")
+// or remain active for the rest of the current realm (cleared on realm exit by scr_ResetRealmEvents).
+struct RealmEffectEntry {
+    std::string name;
+    std::string description;
+    bool nextBattleOnly = false;
+};
+
+struct GroupedRealmEffectEntry {
+    std::string name;
+    std::string description;
+    bool nextBattleOnly = false;
+    int count = 1;
+};
+
+// Returns true for boost IDs 24, 25, 26 (Buff, Debuff, Minion), where global.realmboosts_param[i]
+// stores a condition ID whose localized description can be queried via scr_ConditionDesc.
+static inline bool IsConditionRealmBoostId(int boostId) {
+    return boostId == 24 || boostId == 25 || boostId == 26;
+}
+
+// Returns true if a boost's localized name already describes a single-battle duration ("Next battle...").
+static inline bool IsNextBattleBoostText(const std::string& name) {
+    // Case-insensitive substring check for "next battle" or "next non-boss battle"
+    std::string lower;
+    lower.reserve(name.size());
+    for (unsigned char c : name) {
+        lower.push_back((c >= 'A' && c <= 'Z') ? (char)(c + 32) : (char)c);
+    }
+    return lower.find("next battle") != std::string::npos ||
+           lower.find("next non-boss battle") != std::string::npos;
+}
+
+// Group identical RealmEffectEntry items in order of appearance, preserving description and duration.
+static inline std::vector<GroupedRealmEffectEntry> GroupRealmEffectEntries(const std::vector<RealmEffectEntry>& raw) {
+    std::vector<GroupedRealmEffectEntry> grouped;
+    for (const auto& eff : raw) {
+        if (eff.name.empty()) continue;
+        bool found = false;
+        for (auto& g : grouped) {
+            if (g.name == eff.name && g.description == eff.description && g.nextBattleOnly == eff.nextBattleOnly) {
+                g.count++;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            GroupedRealmEffectEntry g;
+            g.name = eff.name;
+            g.description = eff.description;
+            g.nextBattleOnly = eff.nextBattleOnly;
+            g.count = 1;
+            grouped.push_back(g);
+        }
+    }
+    return grouped;
+}
+
+// Format grouped active temporary realm effects with duration ("rest of this realm" vs next battle)
+// and condition descriptions for Buff/Debuff/Minion boosts.
+static inline std::string FormatActiveRealmEffectsDetailed(const std::vector<GroupedRealmEffectEntry>& grouped) {
+    if (grouped.empty()) {
+        return "No active temporary realm effects.";
+    }
+    std::string out = (grouped.size() == 1)
+        ? "1 active realm effect: "
+        : (std::to_string(grouped.size()) + " active realm effects: ");
+
+    for (size_t i = 0; i < grouped.size(); i++) {
+        if (i > 0) {
+            if (!out.empty() && out.back() != '.' && out.back() != '!' && out.back() != '?') out += ".";
+            out += " ";
+        }
+        const auto& g = grouped[i];
+        std::string item = g.name;
+        while (!item.empty() && (item.back() == '.' || item.back() == ' ')) item.pop_back();
+        if (g.count > 1) {
+            item += " x" + std::to_string(g.count);
+        }
+        if (!g.nextBattleOnly) {
+            item += " (rest of this realm)";
+        }
+        if (!g.description.empty()) {
+            item += ": " + g.description;
+        }
+        out += item;
+    }
+    if (!out.empty() && out.back() != '.' && out.back() != '!' && out.back() != '?') out += ".";
+    return out;
+}
+
+// Format a creature's personality and its stat-growth description for speech.
+// Verified from codex.csv (L_CODD_CREATURES_PERSONALITIES) and scr_PersonalityRate (exe+0x6510db0):
+// normal stat growth is 30%; personalities 1..20 increase one stat to 40% and decrease another to 20%,
+// while neutral (21) keeps all stats at 30%.
+static inline std::string FormatCreaturePersonality(
+    const std::string& persName,
+    const std::string& incStat,
+    const std::string& decStat)
+{
+    auto trim = [](std::string s) {
+        while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.erase(s.begin());
+        while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '.' || s.back() == ',')) s.pop_back();
+        return s;
+    };
+    auto stripArrowWord = [&](std::string s) {
+        s = trim(s);
+        // scr_PersonalityStatIncrease/Decrease includes [arrow_increase]/[arrow_decrease] tags that
+        // CleanTextForSpeech expands to "increased"/"decreased" -> strip those so we don't say
+        // "increases Intelligence increased growth to 40%".
+        static const char* const kNoise[] = { " increased", " decreased", "increased ", "decreased " };
+        for (const char* w : kNoise) {
+            size_t wl = strlen(w);
+            size_t pos;
+            while ((pos = s.find(w)) != std::string::npos) {
+                s.erase(pos, wl);
+            }
+        }
+        return trim(s);
+    };
+    std::string name = trim(persName);
+    if (name.empty()) return std::string();
+    std::string inc = stripArrowWord(incStat);
+    std::string dec = stripArrowWord(decStat);
+
+    std::string out = "Personality: " + name;
+    if (!inc.empty() && !dec.empty()) {
+        out += " (increases " + inc + " growth to 40%, decreases " + dec + " growth to 20%)";
+    } else if (!inc.empty()) {
+        out += " (increases " + inc + " growth to 40%)";
+    } else if (!dec.empty()) {
+        out += " (decreases " + dec + " growth to 20%)";
+    } else {
+        out += " (balanced, 30% growth to all stats)";
+    }
+    return out;
+}
+
+// Format Main Menu -> Character -> Guild Reputation panel.
+// Order verified from obj_menu_Draw_64 (0x1471a4dd6..0x1471a5a3c):
+// Chaos, Death, Life, Nature, Sorcery; scr_GuildRepLevel = floor(rep / 1000), progress = rep % 1000 / 1000.
+static inline std::string FormatGuildReputationPanel(
+    const std::string& label,
+    const long long reps[5])
+{
+    static const char* const kGuildNames[5] = {
+        "Chaos", "Death", "Life", "Nature", "Sorcery"
+    };
+    std::string out = label.empty() ? "Guild Reputation." : (label + ".");
+    for (int i = 0; i < 5; i++) {
+        long long r = reps[i] < 0 ? 0 : reps[i];
+        long long rank = r / 1000;
+        long long rem  = r % 1000;
+        out += " ";
+        out += kGuildNames[i];
+        out += " Rank " + std::to_string(rank) + ", " + std::to_string(rem) + " / 1000.";
+    }
+    return out;
+}
+
+// Format Main Menu -> Character -> Achievements summary panel (and Achievements category list).
+// Piety bonus verified from obj_menu_Draw_64 (0x1471aa410): (points / 1000.0) * 100 = points / 10.0%.
+static inline std::string FormatAchievementSummaryPanel(
+    const std::string& label,
+    int done,
+    int total,
+    int points,
+    int maxPoints,
+    bool isRecent,
+    bool includePoints)
+{
+    std::string out = label.empty() ? "Achievements." : (label + ".");
+    if (isRecent) {
+        if (done <= 0) {
+            out += " None earned yet.";
+        } else {
+            out += " " + std::to_string(done) + " earned.";
+        }
+        return out;
+    }
+    if (total > 0) {
+        int pct = (done * 100) / total;
+        out += " " + std::to_string(done) + " of " + std::to_string(total) +
+               " (" + std::to_string(pct) + "%).";
+    }
+    if (includePoints && maxPoints > 0) {
+        int ptPct = (points * 100) / maxPoints;
+        char pietyBuf[32];
+        if (points % 10 == 0) {
+            snprintf(pietyBuf, sizeof(pietyBuf), "%d", points / 10);
+        } else {
+            snprintf(pietyBuf, sizeof(pietyBuf), "%.1f", (double)points / 10.0);
+        }
+        out += " Achievement Points: " + std::to_string(points) + " of " + std::to_string(maxPoints) +
+               " (" + std::to_string(ptPct) + "%), Piety Bonus: +" + std::string(pietyBuf) + "%.";
+    }
+    return out;
+}
+
+// Format a single achievement entry in obj_achievemenu (global.achieve[id][0..5]).
+static inline std::string FormatAchievementEntry(
+    const std::string& name,
+    const std::string& desc,
+    int rewardPts,
+    long long cur,
+    long long goal,
+    bool done)
+{
+    std::string out = name.empty() ? "Achievement" : name;
+    if (done) {
+        out += ", Completed";
+    } else if (goal > 1) {
+        out += ", " + std::to_string(cur) + " of " + std::to_string(goal);
+    } else {
+        out += ", Not completed";
+    }
+    if (rewardPts > 0) {
+        out += ", " + std::to_string(rewardPts) + (rewardPts == 1 ? " point" : " points");
+    }
+    out += ".";
+    if (!desc.empty()) {
+        out += " " + desc;
+        if (out.back() != '.' && out.back() != '!' && out.back() != '?') out += ".";
+    }
+    return out;
+}
+
+// Format a creature race entry in obj_mastery (obj_mastery_Draw_64 tiers: 1..5, star at 50).
+static inline std::string FormatMasteryRankText(
+    const std::string& raceName,
+    int kills)
+{
+    int k = kills < 0 ? 0 : kills;
+    std::string out = raceName.empty() ? "Race" : raceName;
+    if (k >= 50) {
+        out += ", Mastered, " + std::to_string(k) + " kills.";
+    } else {
+        int rank = 1;
+        if (k >= 40) rank = 5;
+        else if (k >= 30) rank = 4;
+        else if (k >= 20) rank = 3;
+        else if (k >= 10) rank = 2;
+        out += ", Mastery Rank " + std::to_string(rank) + ", " + std::to_string(k) +
+               (k == 1 ? " kill." : " kills.");
+    }
+    return out;
+}
+
+// Convert H:MM:SS play time string (from scr_GetPlayTimeAsString) into an hours/minutes summary
+// without seconds so LiveWatch on Character -> Status doesn't re-announce the panel every second.
+static inline std::string FormatPlayTimeWithoutSeconds(const std::string& playTime) {
+    int parts[3] = { 0, 0, 0 };
+    int count = 0;
+    size_t i = 0;
+    while (i < playTime.size() && count < 3) {
+        if (playTime[i] < '0' || playTime[i] > '9') return playTime;
+        int v = 0;
+        while (i < playTime.size() && playTime[i] >= '0' && playTime[i] <= '9') {
+            v = v * 10 + (playTime[i] - '0');
+            i++;
+        }
+        parts[count++] = v;
+        if (i < playTime.size()) {
+            if (playTime[i] != ':') return playTime;
+            i++;
+        }
+    }
+    if (count < 2) return playTime;
+    int hours = (count == 3) ? parts[0] : 0;
+    int mins  = (count == 3) ? parts[1] : parts[0];
+    if (hours == 0 && mins == 0) return "less than 1 minute";
+    std::string out;
+    if (hours > 0) {
+        out += std::to_string(hours) + (hours == 1 ? " hour" : " hours");
+    }
+    if (mins > 0) {
+        if (!out.empty()) out += " ";
+        out += std::to_string(mins) + (mins == 1 ? " minute" : " minutes");
+    }
+    return out;
+}
+
+// Format a single obj_shop item readout (name, cost in currency, optional description & creature trait).
+static inline std::string FormatShopItemReadout(
+    const std::string& itemName,
+    const std::string& costStr,
+    const std::string& currencyName,
+    const std::string& description,
+    const std::string& extraTrait)
+{
+    std::string out = itemName.empty() ? "Item" : itemName;
+    if (!costStr.empty() && costStr != "0") {
+        out += ". Cost: " + costStr;
+        if (!currencyName.empty()) out += " " + currencyName;
+    } else if (costStr == "0") {
+        out += ". Free";
+    }
+    if (!description.empty()) {
+        if (!out.empty() && out.back() != '.' && out.back() != '!' && out.back() != '?') out += ".";
+        out += " " + description;
+    }
+    if (!extraTrait.empty() && out.find(extraTrait) == std::string::npos) {
+        if (!out.empty() && out.back() != '.' && out.back() != '!' && out.back() != '?') out += ".";
+        out += " " + extraTrait;
+    }
+    return out;
+}
+
+// Format a single obj_notebook entry for speech.
+static inline std::string FormatNotebookLine(
+    const std::string& noteText,
+    bool includeWriteHint,
+    int lineNum,
+    int perPage,
+    int pageNum,
+    int totalPages)
+{
+    std::string out;
+    if (noteText.empty()) {
+        out = includeWriteHint ? "Blank. Press E to write. " : "Blank. ";
+    } else {
+        out = noteText;
+        if (out.back() != '.' && out.back() != '!' && out.back() != '?') out += ".";
+        out += " ";
+    }
+    out += "Line " + std::to_string(lineNum) + " of " + std::to_string(perPage);
+    if (totalPages > 0 && pageNum > 0) {
+        out += ", page " + std::to_string(pageNum) + " of " + std::to_string(totalPages);
+    }
+    return out;
+}
+
+// Shortest angular distance in 45-degree steps (0..4) between two 8-way compass direction strings
+// ("north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest").
+// Returns -1 if either string is not a valid 8-way direction.
+static inline int CompassDirStepDistance(const char* dirA, const char* dirB) {
+    static const char* const kDirs[8] = {
+        "north", "northeast", "east", "southeast",
+        "south", "southwest", "west", "northwest"
+    };
+    auto findIdx = [&](const char* d) -> int {
+        if (!d || !d[0]) return -1;
+        for (int i = 0; i < 8; i++) {
+            if (strcmp(d, kDirs[i]) == 0) return i;
+        }
+        return -1;
+    };
+    int a = findIdx(dirA);
+    int b = findIdx(dirB);
+    if (a < 0 || b < 0) return -1;
+    int diff = (a >= b) ? (a - b) : (b - a);
+    return (diff <= 4) ? diff : (8 - diff);
+}
+
+// ============================================================
+// Options menu value formatting & enum lookup helpers
+// Verified from obj_menu_Draw_64 and obj_menu_Step_0 in SiralimUltimate.exe.
+// ============================================================
+
+struct OptionChoiceKey {
+    const char* lczKey;
+    const char* fallback;
+};
+
+// Normalize all-caps English "ON"/"OFF" from ui.csv into title-case "On"/"Off"
+// so screen readers never spell out "O N"; preserves all other strings/languages.
+static inline std::string NormalizeOptionLabel(const std::string& s) {
+    if (s == "ON")  return "On";
+    if (s == "OFF") return "Off";
+    return s;
+}
+
+// Format a 2-state option toggle. `inverted` is true for globals where 0 means ON
+// and 1 means OFF (Audio: bgaudio "Mute In Background", Controls: disable_gamepads "Gamepad Support").
+static inline std::string FormatOptionOnOff(
+    double val,
+    bool inverted,
+    const std::string& onLabel = "On",
+    const std::string& offLabel = "Off")
+{
+    bool isOn = inverted ? (val == 0.0) : (val != 0.0);
+    return NormalizeOptionLabel(isOn ? onLabel : offLabel);
+}
+
+// Format a percentage option value.
+// - isFraction == false: stored 0..100 (music, sound, sound_battle) -> "80%"
+// - isFraction == true : stored 0.0..2.0 (touchopacity_new, touchscale_new) -> "100%"
+static inline std::string FormatOptionPercent(double val, bool isFraction) {
+    double scaled = isFraction ? (val * 100.0) : val;
+    long long pct = (scaled >= 0.0) ? (long long)(scaled + 0.5) : (long long)(scaled - 0.5);
+    if (pct < 0) pct = 0;
+    return std::to_string(pct) + "%";
+}
+
+// Format Display -> Zoom (global.zoom) as "<val>x" (e.g. "2x", "1.5x").
+static inline std::string FormatOptionZoom(double val) {
+    if (val <= 0.0) return std::string();
+    long long whole = (long long)(val + 0.5);
+    if (val - (double)whole > -1e-6 && val - (double)whole < 1e-6) {
+        return std::to_string(whole) + "x";
+    }
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%.2g", val);
+    return std::string(buf) + "x";
+}
+
+// Format Gameplay -> Game Difficulty (global.difficultylevel, 1..9).
+static inline std::string FormatOptionDifficulty(double val) {
+    long long lvl = (val >= 0.0) ? (long long)(val + 0.5) : (long long)(val - 0.5);
+    if (lvl < 0) lvl = 0;
+    return std::to_string(lvl);
+}
+
+// Display -> Colorblind/Effects (global.screeneffect, 0..11).
+static inline OptionChoiceKey OptionScreenEffectKey(int val) {
+    static const OptionChoiceKey kTable[12] = {
+        { "L_OPT_NOEFFECTS",     "No Effects"      },
+        { "L_COLORBLIND_0",      "Protanopia"      },
+        { "L_COLORBLIND_1",      "Deuteranopia"    },
+        { "L_COLORBLIND_2",      "Tritanopia"      },
+        { "L_SCREEN_PIXELIZE",   "Super Retro"     },
+        { "L_SCREEN_DITHERING1", "Dithering"       },
+        { "L_SCREEN_DITHERING2", "Dithering 2"     },
+        { "L_SCREEN_SCANLINES",  "Scanlines"       },
+        { "L_SCREEN_NOISEGRAIN", "Noise Grain"     },
+        { "L_SCREEN_NESFADE",    "Retro Fade"      },
+        { "L_SCREEN_INVERT1",    "Inversion OW"    },
+        { "L_SCREEN_INVERT2",    "Inversion OW/UI" },
+    };
+    if (val >= 0 && val < 12) return kTable[val];
+    return { "", "" };
+}
+
+// Audio -> Chiptune Music (global.chiptune_mode: 0=Random, 1=Always, else=Never).
+static inline OptionChoiceKey OptionChiptuneKey(int val) {
+    if (val == 0) return { "L_OPT_RANDOM", "Random" };
+    if (val == 1) return { "L_OPT_ALWAYS", "Always" };
+    return { "L_OPT_NEVER", "Never" };
+}
+
+// Battle Text -> all 12 text_* globals (0=All, 1=Nothing, 2=Allies, 3=Enemies).
+static inline OptionChoiceKey OptionBattleTextKey(int val) {
+    switch (val) {
+        case 0:  return { "L_MENU_OPTION_ALL",     "All"     };
+        case 1:  return { "L_MENU_OPTION_NONE",    "Nothing" };
+        case 2:  return { "L_MENU_OPTION_ALLIES",  "Allies"  };
+        case 3:  return { "L_MENU_OPTION_ENEMIES", "Enemies" };
+        default: return { "", "" };
+    }
+}
+
+// Gameplay -> Turbo Mode (global.turbomode: 0=Off, 1=Turbo, 2=Ultra).
+static inline OptionChoiceKey OptionTurboModeKey(int val) {
+    switch (val) {
+        case 0:  return { "L_MENU_OPTION_OFF",   "Off"   };
+        case 1:  return { "L_MENU_OPTION_TURBO", "Turbo" };
+        case 2:  return { "L_MENU_OPTION_ULTRA", "Ultra" };
+        default: return { "", "" };
+    }
+}
+
+// Gameplay -> Loot Display Filter (global.lootfilter: 0=Nothing, 1=Normal, 2=Strict).
+static inline OptionChoiceKey OptionLootFilterKey(int val) {
+    switch (val) {
+        case 0:  return { "L_MENU_OPTION_NONE",   "Nothing" };
+        case 1:  return { "L_MENU_OPTION_NORMAL", "Normal"  };
+        case 2:  return { "L_MENU_OPTION_STRICT", "Strict"  };
+        default: return { "", "" };
+    }
+}
+
+// Controls (Mobile) -> Touch Control Color (global.touchcolor: 0=Light, else=Dark).
+static inline OptionChoiceKey OptionTouchColorKey(int val) {
+    if (val == 0) return { "L_MENU_OPTION_LIGHT", "Light" };
+    return { "L_MENU_OPTION_DARK", "Dark" };
+}
+
+// Controls (Mobile) -> Directional Pad (global.dpadmode: 0=Nowhere, 1=Everywhere, 2=Only Menus).
+static inline OptionChoiceKey OptionDpadModeKey(int val) {
+    switch (val) {
+        case 0:  return { "L_MENU_OPTION_NOWHERE",    "Nowhere"    };
+        case 1:  return { "L_MENU_OPTION_EVERYWHERE", "Everywhere" };
+        case 2:  return { "L_MENU_OPTION_ONLYMENUS",  "Only Menus" };
+        default: return { "", "" };
+    }
+}
+
+// Convert the raw string returned by gml_Script_scr_Key(vk) (e.g. "[key_e]", "[key_enter]",
+// "[key_down_arrow]", "Space", "F1") into clean speech-ready text.
+static inline std::string FormatScrKeyString(const std::string& raw) {
+    if (raw.empty()) return std::string();
+    // Trim surrounding whitespace
+    size_t start = 0;
+    while (start < raw.size() && (raw[start] == ' ' || raw[start] == '\t' || raw[start] == '\r' || raw[start] == '\n')) start++;
+    size_t end = raw.size();
+    while (end > start && (raw[end - 1] == ' ' || raw[end - 1] == '\t' || raw[end - 1] == '\r' || raw[end - 1] == '\n')) end--;
+    std::string s = raw.substr(start, end - start);
+    if (s.empty()) return std::string();
+
+    if (s.size() > 6 && s.compare(0, 5, "[key_") == 0 && s.back() == ']') {
+        std::string inner = s.substr(5, s.size() - 6);
+        if (inner.size() == 1) {
+            char c = inner[0];
+            if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+            return std::string(1, c);
+        }
+        if (inner == "enter")      return "Enter";
+        if (inner == "ctrl")       return "Control";
+        if (inner == "alt")        return "Alt";
+        if (inner == "left")       return "Left Arrow";
+        if (inner == "up")         return "Up Arrow";
+        if (inner == "right")      return "Right Arrow";
+        if (inner == "down_arrow") return "Down Arrow";
+        if (inner == "down")       return "Down Arrow";
+        if (inner == "plus")       return "Plus";
+        if (inner == "minus")      return "Minus";
+        if (inner == "backslash")  return "Backslash";
+        if (inner == "sqbracketL") return "Left Bracket";
+        if (inner == "sqbracketR") return "Right Bracket";
+        if (inner == "comma")      return "Comma";
+        if (inner == "apos_tilde") return "Tilde";
+        return inner;
+    }
+    return s;
+}
+
+// Lookup the exact description lcz key + English fallback for any Options submenu item
+// (verified from obj_menu_Draw_64.asm L101530..L122110).
+static inline OptionChoiceKey OptionDescKey(int menuState, int slotIdx, int count) {
+    switch (menuState) {
+        case 16: { // Options - Display (5 slots)
+            switch (slotIdx) {
+                case 1: return { "L_MENU_DESC_ZOOM",
+                    "This option allows you to adjust how zoomed in the game is on your character. Note that some zoom options might not look good on all devices, and may cause graphical artifacts." };
+                case 2: return { "L_MENU_DESC_SMOOTHFONT",
+                    "This option changes the game's font to a smoother, non-pixelated version. This option only matters when your language is set to \"English\"." };
+                case 3: return { "L_MENU_DESC_LANGUAGE",
+                    "Press {KEYE} to view the Language Selection menu." };
+                case 4: return { "L_OPT_DESC_WEATHER",
+                    "This option allows you to disable weather effects. Does not apply to your castle." };
+                case 5: return { "L_OPT_SCREENEFFECT_DESC",
+                    "This option allows you to toggle between several different screen effects. Most of them are just for fun, but options are available for colorblind players as well." };
+                default: return { "", "" };
+            }
+        }
+        case 17: { // Options - Audio (8 slots)
+            switch (slotIdx) {
+                case 1: return { "L_MENU_DESC_MUSICVOLUME",
+                    "This option allows you to adjust the volume of music in the game." };
+                case 2: return { "L_MENU_DESC_SOUNDVOLUME",
+                    "This option allows you to adjust the volume of sound effects in the game, excluding the sound effects played in battle." };
+                case 3: return { "L_MENU_DESC_BATTLESOUNDVOLUME",
+                    "This option allows you to adjust the volume of sound effects in battle." };
+                case 4: return { "L_MENU_DESC_BATTLEMUSIC",
+                    "This option allows you to determine whether battle music is played in realms. When this option is set to \"OFF\", the normal realm music will continue to play in battle." };
+                case 5: return { "L_OPT_CHIPTUNE_DESC",
+                    "This option allows you to choose when chiptune variants of certain songs play instead of their standard versions." };
+                case 6: return { "L_MENU_DESC_GUISOUNDS",
+                    "This option allows you to disable sound effects when scrolling, confirming, or cancelling game menu selections." };
+                case 7: return { "L_OPT_CASTINGSFX_DESC",
+                    "This option allows you to disable the sound effect that is played when a creature casts a spell." };
+                case 8: return { "L_MENU_DESC_BACKGROUNDAUDIO",
+                    "This option allows you to disable all audio when the game window loses focus." };
+                default: return { "", "" };
+            }
+        }
+        case 27: { // Options - Battle Text (12 slots)
+            static const OptionChoiceKey kBTextDesc[12] = {
+                { "L_MENU_DESC_BTEXT_BUFFS",
+                  "This option allows you to choose if floating battle text related to buffs is displayed for enemies only, allies only, both, or neither. This option is ignored in the Arena." },
+                { "L_MENU_DESC_BTEXT_DAMAGE",
+                  "This option allows you to choose if floating battle text related to damage is displayed for enemies only, allies only, both, or neither. This option is ignored in the Arena." },
+                { "L_MENU_DESC_BTEXT_DEBUFFS",
+                  "This option allows you to choose if floating battle text related to debuffs is displayed for enemies only, allies only, both, or neither. This option is ignored in the Arena." },
+                { "L_MENU_DESC_BTEXT_SPELLGEMS",
+                  "This option allows you to choose if floating battle text related to Spell Gems is displayed for enemies only, allies only, both, or neither. This option is ignored in the Arena." },
+                { "L_MENU_DESC_BTEXT_HEALING",
+                  "This option allows you to choose if floating battle text related to healing is displayed for enemies only, allies only, both, or neither. This option is ignored in the Arena." },
+                { "L_MENU_DESC_BTEXT_MINIONS",
+                  "This option allows you to choose if floating battle text related to minions is displayed for enemies only, allies only, both, or neither. This option is ignored in the Arena." },
+                { "L_MENU_DESC_BTEXT_MISC",
+                  "This option allows you to choose if floating battle text related to everything that doesn't fit in the other categories is displayed for enemies only, allies only, both, or neither. This option is ignored in the Arena." },
+                { "L_MENU_DESC_BTEXT_OHKO",
+                  "This option allows you to choose if floating battle text related to instant kills is displayed for enemies only, allies only, both, or neither. This option is ignored in the Arena." },
+                { "L_MENU_DESC_BTEXT_RESURRECTION",
+                  "This option allows you to choose if floating battle text related to resurrection is displayed for enemies only, allies only, both, or neither. This option is ignored in the Arena." },
+                { "L_MENU_DESC_BTEXT_GAINSTATS",
+                  "This option allows you to choose if floating battle text related to creatures gaining stats is displayed for enemies only, allies only, both, or neither. This option is ignored in the Arena." },
+                { "L_MENU_DESC_BTEXT_LOSESTATS",
+                  "This option allows you to choose if floating battle text related to creatures losing stats is displayed for enemies only, allies only, both, or neither. This option is ignored in the Arena." },
+                { "L_MENU_DESC_BTEXT_TRAITS",
+                  "This option allows you to choose if floating battle text related to creatures gaining traits is displayed for enemies only, allies only, both, or neither. This option is ignored in the Arena." },
+            };
+            if (slotIdx >= 1 && slotIdx <= 12) return kBTextDesc[slotIdx - 1];
+            return { "", "" };
+        }
+        case 18: { // Options - Gameplay (16 slots)
+            switch (slotIdx) {
+                case 1: return { "L_MENU_DESC_GODFAVORHUD",
+                    "This option displays the amount of favor you have with the god of the current realm you're in." };
+                case 2: return { "L_MENU_DESC_TURBOMODE",
+                    "This mode allows you to hold down {KEYE} or {KEYQ} to quickly make selections and shorten animations and other effects in battle. If you enable Ultra Turbo Mode, you will no longer need to hold down a key to skip animations and battle text." };
+                case 3: return { "L_MENU_DESC_MACRODEBUGGING",
+                    "While this option is enabled, your macros will print additional information to the battle log when they're used in battle. This information can be used to help you figure out why your macros might not be working as expected." };
+                case 4: return { "L_MENU_DESC_MOVEMENTSPEED",
+                    "This option allows you to double your character's movement speed in the overworld. Warning: this is not the intended way to play the game as it may feel unwieldy for some players. It is recommended that you leave this option disabled." };
+                case 5: return { "L_MENU_DESC_MOVEMENTSOUND",
+                    "This option allows you to turn on sound effects for your party's movement. This option is meant to assist people who are visually impaired." };
+                case 6: return { "L_MENU_DESC_HIDENOTIFICATIONS",
+                    "This option allows you to hide notification reminders on the HUD." };
+                case 7: return { "L_MENU_DESC_HIDEKNOWLEDGE",
+                    "This option allows you to disable Knowledge notification popups." };
+                case 8: return { "L_MENU_DESC_HIDESUMMON",
+                    "This option allows you to disable Summon notification popups." };
+                case 9: return { "L_MENU_DESC_FUSIONCOLORS",
+                    "This option allows you to disable the recolorization associated with fused enemy creatures. When palettes are disabled, an icon will appear next to each fused enemy to inform you that it is fused." };
+                case 10: return { "L_MENU_DESC_LOOTFILTER",
+                    "This option allows you to determine which items are displayed in the loot window in Realms. Most players should keep this set to \"Nothing\". \"Nothing\" means that all items will be shown. \"Normal\" means that only rare items will be shown. \"Strict\" means that only Nether Stones, Skins, Inscriptions, and Cards will be shown. All items that are filtered out will instead be displayed via floating text on the left side of the screen when you pick them up." };
+                case 11: return { "L_MENU_DESC_BATTLEANIMATIONS",
+                    "This option allows you to disable attack and spell animations in battle." };
+                case 12: return { "L_MENU_DESC_EYECANDY",
+                    "This option always displays attack and spell animations, along with floating battle text, but desynchronizes these effects from the rest of the battle. This ensures that battles progress without delay, while still giving you the visual satisfaction of watching your creatures annihilate foes. This is purely a cosmetic change and does not impact gameplay in any way." };
+                case 13: return { "L_MENU_DESC_FLOATINGTEXTBATTLE",
+                    "This option allows you to disable any floating battle text that contains a value of zero, such as 0 damage, 0 healing, etc." };
+                case 14: return { "L_MENU_DESC_AUTOINTERACT",
+                    "This option allows you to automatically interact with certain objects in Realms such as resource nodes and destructible objects." };
+                case 15: return { "L_MENU_DESC_FLOATINGTEXTOVERWORLD",
+                    "This option allows you to disable floating overworld text." };
+                case 16: return { "L_MENU_DESC_DIFFICULTY",
+                    "This option allows you to increase the levels of enemies found in Realms. This does not increase the rewards you receive, and is intended only for players who wish to make the game more challenging. At your highest Realm Depth {1}, enemies at this difficulty rate will be level {2}." };
+                default: return { "", "" };
+            }
+        }
+        case 19: { // Options - Controls
+            if (count <= 12) { // PC (9 slots)
+                if (slotIdx >= 1 && slotIdx <= 7) {
+                    return { "L_MENU_DESC_REBIND",
+                        "Press {KEYE} to rebind this function to a different keyboard key." };
+                }
+                if (slotIdx == 8) {
+                    return { "L_HK_MENU_DESC",
+                        "Press {KEYE} to view the Hotkey Menu where you can set and change shortcuts to access in-game features, such as the Character menu." };
+                }
+                if (slotIdx == 9) {
+                    return { "L_MENU_DESC_DISABLE_GAMEPADS",
+                        "This option allows you to completely disable gamepad support." };
+                }
+                return { "", "" };
+            } else { // Mobile (21 slots)
+                if (slotIdx == 1) return { "L_MENU_DESC_HIDETOUCHCONTROLS",
+                    "This option allows you to hide the touch controls. This is useful if you plan to play the game using only a gamepad." };
+                if (slotIdx == 2) return { "L_MENU_DESC_TOUCHCONTROLTRANSPARENCY",
+                    "This option allows you to determine how transparent the touch controls appear." };
+                if (slotIdx == 3) return { "L_MENU_DESC_TOUCHCONTROLSIZE",
+                    "This option allows you to increase or decrease the size of the touch controls." };
+                if (slotIdx == 4) return { "L_MENU_DESC_TOUCHCONTROLCOLOR",
+                    "This option allows you to specify your preferred touch control color - either light or dark. Note that in some Realms, this option will be ignored for the sake of visibility." };
+                if (slotIdx >= 5 && slotIdx <= 8) return { "L_MENU_DESC_JOYSTICK",
+                    "This option allows you to move the Joystick and Directional Pad to suit your needs." };
+                if (slotIdx >= 9 && slotIdx <= 12) return { "L_MENU_DESC_MOVEABUTTON",
+                    "This option allows you to move the A Button to suit your needs." };
+                if (slotIdx >= 13 && slotIdx <= 16) return { "L_MENU_DESC_MOVEBBUTTON",
+                    "This option allows you to move the B Button to suit your needs." };
+                if (slotIdx >= 17 && slotIdx <= 20) return { "L_MENU_DESC_MOVECBUTTON",
+                    "This option allows you to move the C Button to suit your needs." };
+                if (slotIdx == 21) return { "L_MENU_DESC_JOYSTICK_CONTEXT",
+                    "Sometimes, you might prefer a 4-way directional pad over the game's traditional joystick for better accuracy. This option allows you to specify when a directional pad should be used in place of a joystick." };
+                return { "", "" };
+            }
+        }
+        default:
+            return { "", "" };
+    }
+}
+
+// Replace {1} (deepest floor) and {2} (enemy level) in L_MENU_DESC_DIFFICULTY.
+static inline std::string FormatDifficultyDesc(const std::string& rawDesc, int deepestFloor, int enemyLevel) {
+    if (rawDesc.empty()) return std::string();
+    std::string out = rawDesc;
+    std::string s1 = std::to_string(deepestFloor > 0 ? deepestFloor : 1);
+    std::string s2 = (enemyLevel > 0) ? std::to_string(enemyLevel) : "?";
+    size_t p1 = out.find("{1}");
+    if (p1 != std::string::npos) out.replace(p1, 3, s1);
+    size_t p2 = out.find("{2}");
+    if (p2 != std::string::npos) out.replace(p2, 3, s2);
+    return out;
+}
+
+// ============================================================
+// Advanced New Game Options (obj_advancedoptions) helpers
+// Verified from obj_advancedoptions_Create_0 and Draw_64 in SiralimUltimate.exe.
+// ============================================================
+
+// Map 1-based slot index (1..8) in obj_advancedoptions to its global.mode[idx] index.
+// Note: NOT sequential! Verified from obj_advancedoptions_Draw_64.asm.
+static inline int AdvOptionModeIndex(int slotIdx) {
+    switch (slotIdx) {
+        case 1: return 4; // Skip Story Mode
+        case 2: return 0; // Difficulty
+        case 3: return 3; // Calm Mode
+        case 4: return 6; // Royal Mode
+        case 5: return 1; // Ironman Mode
+        case 6: return 5; // Random Creatures
+        case 7: return 7; // Random Start
+        case 8: return 2; // Sandbox Mode
+        default: return -1;
+    }
+}
+
+// Format Difficulty choice in obj_advancedoptions (global.mode[0]: 0=Relaxed, 1=Normal, else=Ruthless).
+static inline OptionChoiceKey AdvOptionDifficultyKey(int val) {
+    if (val == 0) return { "L_DIFF_RELAXED",  "Relaxed"  };
+    if (val == 1) return { "L_DIFF_NORMAL",   "Normal"   };
+    return               { "L_DIFF_RUTHLESS", "Ruthless" };
+}
+
+struct AdvOptionDescEntry {
+    const char* lczKey;
+    const char* fallback;
+    bool        hasAchievementWarning;
+};
+
+static inline AdvOptionDescEntry AdvOptionDescInfo(int slotIdx) {
+    switch (slotIdx) {
+        case 1: return { "L_MODE_SKIP_STORY_DESC",
+            "This option allows you to skip the game's story and most of its tutorials. This mode is absolutely not recommended for new players - you will be very overwhelmed and have no idea what to do!",
+            true };
+        case 2: return { "L_MODE_DIFFICULTY_DESC",
+            "This option allows you to adjust the game's difficulty. \"Ruthless\" significantly increases the difficulty of enemies and makes it more difficult to acquire resources, experience points, items, and more. \"Relaxed\" is the exact opposite.",
+            false };
+        case 3: return { "L_MODE_CALM_DESC",
+            "Enabling this option significantly reduces the maximum number of actions that can be taken in battle, such as attacking, casting, resurrecting, and so on.",
+            false };
+        case 4: return { "L_MODE_ROYAL_DESC",
+            "This option allows you to start the game using the Royal specialization. You can obtain Anointments by defeating story bosses or finding them as loot.",
+            false };
+        case 5: return { "L_MODE_IRONMAN_DESC",
+            "This option makes it so you can only visit each Realm Depth once. In addition, if your party is wiped out, you will never be able to use the Teleportation Shrine again (in other words, it's game over). Enabling this mode automatically enables Skip Story Mode, so make sure you read about that mode before proceeding.",
+            false };
+        case 6: return { "L_MODE_RANDOMIZER_DESC",
+            "This option randomizes the creatures found in realms.",
+            false };
+        case 7: return { "L_MODE_RANDOM_CREATURE_DESC",
+            "This option allows you to start the game with random creatures and a random starting spell.",
+            false };
+        case 8: return { "L_MODE_SANDBOX_DESC",
+            "This option allows you to start the game with almost everything unlocked, as well as some cheats enabled. This mode is ideal for testing purposes. Enabling this mode automatically enables Skip Story Mode, so make sure you read about that mode before proceeding.",
+            true };
+        default: return { "", "", false };
+    }
+}
+
+// ============================================================
+// Battle Rewards / Victory Screen (obj_victoryscreen) formatting helpers
+// Verified from obj_victoryscreen_Create_0, Draw_64, KeyPress_69 in SiralimUltimate.exe.
+// ============================================================
+
+struct VictoryResourceGain {
+    std::string name;
+    std::string gain;
+    std::string total;
+};
+
+struct VictoryCreatureInfo {
+    std::string name;
+    int         startLvl = 0;
+    int         curLvl   = 0;
+    std::string expGain;
+    std::string xpIntoLvl;
+    std::string xpForLvl;
+};
+
+// Normalize a numeric string from a real or big-number string (strips trailing ".00",
+// rounds fractional floats cleanly, preserves arbitrarily large integer strings).
+static inline std::string FormatRewardNumber(const std::string& raw) {
+    if (raw.empty()) return "0";
+    size_t s = 0;
+    while (s < raw.size() && (raw[s] == ' ' || raw[s] == '\t')) s++;
+    size_t e = raw.size();
+    while (e > s && (raw[e - 1] == ' ' || raw[e - 1] == '\t')) e--;
+    if (s >= e) return "0";
+    std::string t = raw.substr(s, e - s);
+    if (t[0] == '-') return "0";
+    // Pure integer string (may be huge big-number): strip leading zeros
+    bool allDigits = true;
+    for (char c : t) {
+        if (c < '0' || c > '9') { allDigits = false; break; }
+    }
+    if (allDigits) {
+        size_t nz = 0;
+        while (nz + 1 < t.size() && t[nz] == '0') nz++;
+        return t.substr(nz);
+    }
+    // Decimal/scientific string: parse as double and round to nearest integer
+    double d = atof(t.c_str());
+    if (d <= 0.0) return "0";
+    if (d < 9e15) {
+        return std::to_string((long long)(d + 0.5));
+    }
+    char buf[64];
+    snprintf(buf, sizeof(buf), "%.0f", d);
+    return std::string(buf);
+}
+
+static inline bool IsNonZeroReward(const std::string& numStr) {
+    for (char c : numStr) {
+        if (c >= '1' && c <= '9') return true;
+    }
+    return false;
+}
+
+// Compare two non-negative integer strings numerically (<0 if a<b, 0 if a==b, >0 if a>b).
+static inline int CompareRewardNumberStr(const std::string& a, const std::string& b) {
+    std::string na = FormatRewardNumber(a);
+    std::string nb = FormatRewardNumber(b);
+    if (na.size() != nb.size()) return (na.size() < nb.size()) ? -1 : 1;
+    return na.compare(nb);
+}
+
+// Format the spoken summary on Victory screen open (or when reviewing Row 1).
+static inline std::string FormatVictorySummary(
+    const std::vector<VictoryCreatureInfo>& crits,
+    const std::vector<VictoryResourceGain>& res,
+    bool applied)
+{
+    std::string out = applied ? "Rewards applied." : "Victory!";
+
+    if (applied) {
+        std::string lvlups;
+        for (const auto& c : crits) {
+            if (c.curLvl > c.startLvl && c.startLvl > 0) {
+                if (!lvlups.empty()) lvlups += ", ";
+                lvlups += c.name + " reached level " + std::to_string(c.curLvl);
+            }
+        }
+        if (!lvlups.empty()) {
+            out += " Level up: " + lvlups + ".";
+        }
+    }
+
+    // Experience summary across active party creatures
+    std::string minXp, maxXp;
+    int xpCount = 0;
+    for (const auto& c : crits) {
+        std::string xp = FormatRewardNumber(c.expGain);
+        if (!IsNonZeroReward(xp)) continue;
+        if (xpCount == 0) {
+            minXp = maxXp = xp;
+        } else {
+            if (CompareRewardNumberStr(xp, minXp) < 0) minXp = xp;
+            if (CompareRewardNumberStr(xp, maxXp) > 0) maxXp = xp;
+        }
+        xpCount++;
+    }
+    if (xpCount == 1) {
+        out += " Experience: " + minXp + ".";
+    } else if (xpCount > 1) {
+        if (minXp == maxXp) {
+            out += " Experience: " + minXp + " each.";
+        } else {
+            out += " Experience: " + minXp + " to " + maxXp + ".";
+        }
+    }
+
+    // Resource gains summary (non-zero only)
+    std::string resList;
+    for (const auto& r : res) {
+        std::string g = FormatRewardNumber(r.gain);
+        if (!IsNonZeroReward(g)) continue;
+        if (!resList.empty()) resList += ", ";
+        resList += r.name + " +" + g;
+    }
+    if (!resList.empty()) {
+        out += " Resources: " + resList + ".";
+    }
+
+    out += applied
+        ? " Press E to continue."
+        : " Press E to apply, or Up and Down to review.";
+    return out;
+}
+
+// Format a single creature's row on the Victory screen.
+static inline std::string FormatVictoryCreatureRow(const VictoryCreatureInfo& c) {
+    std::string out = c.name.empty() ? "Creature" : c.name;
+    out += ": Level " + std::to_string(c.curLvl > 0 ? c.curLvl : 1);
+    if (c.curLvl > c.startLvl && c.startLvl > 0) {
+        out += ", leveled up from " + std::to_string(c.startLvl);
+    }
+    std::string xp = FormatRewardNumber(c.expGain);
+    if (IsNonZeroReward(xp)) {
+        out += ", +" + xp + " experience";
+    }
+    if (!c.xpForLvl.empty() && IsNonZeroReward(c.xpForLvl)) {
+        std::string into = FormatRewardNumber(c.xpIntoLvl);
+        std::string need = FormatRewardNumber(c.xpForLvl);
+        out += ", " + into + " of " + need + " to next level";
+    }
+    return out;
+}
+
+// Format a single resource row on the Victory screen.
+static inline std::string FormatVictoryResourceRow(const VictoryResourceGain& r) {
+    std::string out = r.name.empty() ? "Resource" : r.name;
+    std::string g = FormatRewardNumber(r.gain);
+    std::string t = FormatRewardNumber(r.total);
+    if (IsNonZeroReward(g)) {
+        out += ": +" + g + ", total " + t;
+    } else {
+        out += ": total " + t;
+    }
+    return out;
+}
+
+// Format the one-shot alert spoken when rewards finish applying (fillticks >= 75).
+static inline std::string FormatVictoryLevelUpAlert(const std::vector<VictoryCreatureInfo>& crits) {
+    std::string lvlups;
+    for (const auto& c : crits) {
+        if (c.curLvl > c.startLvl && c.startLvl > 0) {
+            if (!lvlups.empty()) lvlups += ", ";
+            lvlups += c.name + " reached level " + std::to_string(c.curLvl);
+        }
+    }
+    if (!lvlups.empty()) {
+        return "Level up! " + lvlups + ". Press E to continue.";
+    }
+    return "Rewards applied. Press E to continue.";
+}
+
+// ============================================================
+// Title Menu (`obj_titlemenu`) & Credits (`obj_credits`) helpers
+// Verified from obj_titlemenu_Create_0/Draw_64/KeyPress_87/69 and
+// obj_credits_Create_0/Draw_64/KeyPress_69/81 in SiralimUltimate.exe.
+// ============================================================
+
+struct TitleMenuStateInfo {
+    const char* selVar;
+    const char* textVar;
+    const char* promptLczKey;
+    const char* promptFallback;
+    bool        isSaveSlotList;
+    bool        isDigitEditor;
+};
+
+static inline TitleMenuStateInfo GetTitleMenuStateInfo(int state) {
+    switch (state) {
+        case 0:
+            return { "menuSelected", "menuText", "", "Title Menu", false, false };
+        case 1:
+            return { "menuSelected2", "menuText2", "L_TITLEMENU_OVERWRITE",
+                "Are you sure you wish to overwrite this save slot and start a new game? This action cannot be undone.",
+                false, false };
+        case 3:
+            return { "menuSelected3", "menuText3", "L_TITLEMENU_CHOOSE_SLOT",
+                "Select a save slot to use for your new game file.",
+                true, false };
+        case 4:
+            return { "menuSelected4", "menuText4", "", "", false, false };
+        case 5:
+            return { "menuSelected5", "menuText5", "", "", false, false };
+        case 6:
+            return { "menuSelected3", "menuText3", "L_TITLEMENU_CHOOSE_SLOT2",
+                "Select a save slot to continue.",
+                true, false };
+        case 7:
+            return { "menuSelected6", "menuText6", "", "", false, false };
+        case 8:
+            return { "menuSelected7", "menuText7", "", "", false, false };
+        case 9:
+            return { "mainSelected", "mainText", "", "", false, false };
+        case 10:
+            return { "menuSelected8", "menuText8", "", "Cloud Storage", false, false };
+        case 13:
+            return { "digitSelected", "digits", "", "Edit Cloud ID", false, true };
+        case 14:
+        case 16:
+        case 22:
+            return { "menuSelected3", "menuText3", "", "Select a save slot.", true, false };
+        case 19:
+        case 23:
+            return { "menuSelectedCloudImport", "menuTextCloudImport", "", "Select a cloud save slot.", true, false };
+        case 20:
+        case 24:
+            return { "menuSelected2", "menuText2", "", "", false, false };
+        default:
+            // Info / wait states (2, 11, 12, 17, 18, 21, 25, 26, 27, 28)
+            return { "", "", "", "", false, false };
+    }
+}
+
+// Format a save-slot entry in obj_titlemenu (`menuText3` / `menuTextCloudImport`).
+// Prepends "Slot N: " unless the entry already starts with "Slot " (case-insensitive).
+static inline std::string FormatTitleSaveSlotLabel(int slotNum, const std::string& rawSlotText) {
+    size_t s = 0;
+    while (s < rawSlotText.size() && (rawSlotText[s] == ' ' || rawSlotText[s] == '\t')) s++;
+    size_t e = rawSlotText.size();
+    while (e > s && (rawSlotText[e - 1] == ' ' || rawSlotText[e - 1] == '\t')) e--;
+    std::string trimmed = (s < e) ? rawSlotText.substr(s, e - s) : std::string();
+    std::string prefix = "Slot " + std::to_string(slotNum);
+    if (trimmed.empty()) return prefix;
+    if (trimmed.size() >= 5 &&
+        (trimmed[0] == 'S' || trimmed[0] == 's') &&
+        (trimmed[1] == 'L' || trimmed[1] == 'l') &&
+        (trimmed[2] == 'O' || trimmed[2] == 'o') &&
+        (trimmed[3] == 'T' || trimmed[3] == 't') &&
+        trimmed[4] == ' ') {
+        return trimmed;
+    }
+    return prefix + ": " + trimmed;
+}
+
+struct CreditsLabels {
+    std::string designerTitle;
+    std::string graphicsTitle;
+    std::string musicTitle;
+    std::string loreTitle;
+    std::string visitUs;
+};
+
+static inline std::string CreditsFallbackLabel(const std::string& val, const char* fallback) {
+    return val.empty() ? std::string(fallback) : val;
+}
+
+// Build the 5 section lines for `obj_credits` (verified from obj_credits_Draw_64).
+static inline std::vector<std::string> FormatCreditsSectionRows(const CreditsLabels& lbl) {
+    std::string designer = CreditsFallbackLabel(lbl.designerTitle, "Designer/Programmer");
+    std::string graphics = CreditsFallbackLabel(lbl.graphicsTitle, "Graphics");
+    std::string music    = CreditsFallbackLabel(lbl.musicTitle,    "Music/SFX");
+    std::string lore     = CreditsFallbackLabel(lbl.loreTitle,     "Creature Lore");
+    std::string visit    = CreditsFallbackLabel(lbl.visitUs,       "Visit us at thylacinestudios.com!");
+
+    std::vector<std::string> rows;
+    rows.push_back(designer + ": Zack Bertok");
+    rows.push_back(graphics + ": Nieve Frost, Oray Studios, Erin Maxson, JC Malapit, Rachel Briggs");
+    rows.push_back(music    + ": Joshua Queen");
+    rows.push_back(lore     + ": Mario Diaz de Cerio, Sergio Cardona Munoz");
+    rows.push_back(visit);
+    return rows;
+}
+
+// Build the full auto-announced summary spoken when `obj_credits` opens.
+static inline std::string FormatCreditsSummary(const CreditsLabels& lbl) {
+    auto rows = FormatCreditsSectionRows(lbl);
+    std::string out = "Credits.";
+    for (const auto& r : rows) {
+        if (r.empty()) continue;
+        out += " " + r;
+        char last = r.back();
+        if (last != '.' && last != '!' && last != '?') out += ".";
+    }
+    out += " Press E or Q to return, or Up and Down to review by section.";
+    return out;
+}
+
+// ============================================================
+// Startup Splash Screen (`obj_splashhelper`) formatting helpers
+// Verified from obj_splashhelper_Draw_64 and KeyPress_69/81 in SiralimUltimate.exe.
+// Displays L_INFO_CONTROLS (6 paragraphs separated by \n\n) and waits for E or Q.
+// ============================================================
+
+static inline const char* DefaultSplashControlsText() {
+    return "Welcome to Siralim Ultimate!\\n\\n"
+           "Controls:\\n"
+           "Movement - WASD or Arrow Keys\\n"
+           "Menu/Cancel - Q\\n"
+           "Confirm Selection - E\\n"
+           "Toggle Options - F\\n\\n"
+           "You can change these keybinds after starting the game.\\n\\n"
+           "Gamepads are also supported.\\n\\n"
+           "Press E to continue.\\n\\n"
+           "Join our community: discord.gg/thylacinestudios";
+}
+
+// Split a string into trimmed non-empty paragraphs on literal "\\n\\n" or real "\n\n".
+static inline std::vector<std::string> SplitSplashParagraphs(const std::string& raw) {
+    std::string norm;
+    norm.reserve(raw.size());
+    for (size_t i = 0; i < raw.size(); i++) {
+        if (raw[i] == '\\' && i + 1 < raw.size() && raw[i + 1] == 'n') {
+            norm.push_back('\n');
+            i++;
+        } else if (raw[i] == '\r') {
+            continue;
+        } else {
+            norm.push_back(raw[i]);
+        }
+    }
+    std::vector<std::string> out;
+    size_t pos = 0;
+    while (pos < norm.size()) {
+        size_t sep = norm.find("\n\n", pos);
+        std::string chunk = (sep == std::string::npos)
+            ? norm.substr(pos)
+            : norm.substr(pos, sep - pos);
+        size_t s = 0;
+        while (s < chunk.size() && (chunk[s] == ' ' || chunk[s] == '\t' || chunk[s] == '\n')) s++;
+        size_t e = chunk.size();
+        while (e > s && (chunk[e - 1] == ' ' || chunk[e - 1] == '\t' || chunk[e - 1] == '\n')) e--;
+        if (s < e) {
+            std::string p = chunk.substr(s, e - s);
+            // Flatten single internal newlines into ", " unless preceded by punctuation
+            std::string flat;
+            flat.reserve(p.size() + 8);
+            for (size_t k = 0; k < p.size(); k++) {
+                if (p[k] == '\n') {
+                    char prev = flat.empty() ? '\0' : flat.back();
+                    if (prev == ':' || prev == '.' || prev == '!' || prev == '?' || prev == ',') {
+                        flat += ' ';
+                    } else if (prev != ' ' && prev != '\0') {
+                        flat += ", ";
+                    }
+                } else {
+                    flat.push_back(p[k]);
+                }
+            }
+            if (!flat.empty()) out.push_back(flat);
+        }
+        if (sep == std::string::npos) break;
+        pos = sep + 2;
+    }
+    return out;
+}
+
+// Concise ready prompt spoken as soon as loading finishes and obj_splashhelper appears.
+// Extracts the localized welcome line (paras[0]) and "Press E to continue." (paras[n-2]).
+static inline std::string FormatSplashReadySummary(const std::string& rawLcz) {
+    std::string src = rawLcz.empty() ? std::string(DefaultSplashControlsText()) : rawLcz;
+    auto paras = SplitSplashParagraphs(src);
+    if (paras.empty()) {
+        return "Loading complete. Press E to continue.";
+    }
+    if (paras.size() == 1) {
+        std::string out = "Loading complete. " + paras[0];
+        char last = out.back();
+        if (last != '.' && last != '!' && last != '?') out += ".";
+        return out;
+    }
+    std::string welcome = paras[0];
+    std::string press   = paras[paras.size() - 2];
+    std::string out = "Loading complete. " + welcome;
+    if (out.back() != '.' && out.back() != '!' && out.back() != '?') out += ".";
+    out += " " + press;
+    if (out.back() != '.' && out.back() != '!' && out.back() != '?') out += ".";
+    out += " Press Down to read controls.";
+    return out;
+}
+
+// Full splash screen text (Row 2 when the user presses Down on obj_splashhelper).
+static inline std::string FormatSplashFullControls(const std::string& rawLcz) {
+    std::string src = rawLcz.empty() ? std::string(DefaultSplashControlsText()) : rawLcz;
+    auto paras = SplitSplashParagraphs(src);
+    std::string out;
+    for (const auto& p : paras) {
+        if (!out.empty()) out += " ";
+        out += p;
+        char last = out.back();
+        if (last != '.' && last != '!' && last != '?') out += ".";
+    }
+    return out;
+}
+
+// ============================================================
+// Batch 1: Gate of the Gods, Fame Screen, & Gambling Dwarf Minigames
+// Verified from obj_gatemenu, obj_famescreen, obj_keno, obj_boardgame,
+// obj_scratchcard, and obj_slotparent in SiralimUltimate.exe.
+// ============================================================
+
+static inline std::string FormatGateGodHeader(int keysCount) {
+    return "Gate of the Gods. Select a God to summon and fight. Keys: " + std::to_string(keysCount) + ".";
+}
+
+static inline std::string FormatGateGodEntry(
+    const std::string& godName,
+    const std::string& traitDesc,
+    int page,
+    int totalPages,
+    bool includePage)
+{
+    std::string out;
+    if (includePage && totalPages > 1) {
+        out += "Page " + std::to_string(page) + " of " + std::to_string(totalPages) + ". ";
+    }
+    out += godName.empty() ? "God" : godName;
+    if (!traitDesc.empty()) {
+        out += ". " + traitDesc;
+    }
+    return out;
+}
+
+static inline std::string FormatGateDifficultyHeader(const std::string& godName, int maxDiff) {
+    std::string out = "Select a difficulty level";
+    if (!godName.empty()) out += " for " + godName;
+    out += ". Maximum difficulty: " + std::to_string(maxDiff > 0 ? maxDiff : 1) +
+           ". Difficulty levels past 10 do not yield more rewards. Use Left and Right to pick digit, Up and Down to adjust, E to summon.";
+    return out;
+}
+
+static inline std::string FormatGateDifficultyDigit(int difficulty, int enemyLevel, int digitPos, int digitVal) {
+    std::string out = "Difficulty " + std::to_string(difficulty);
+    if (enemyLevel > 0) out += ", enemy level " + std::to_string(enemyLevel);
+    out += ", Digit " + std::to_string(digitPos) + ": " + std::to_string(digitVal);
+    return out;
+}
+
+static inline std::string FormatFameSummary(int curRank, const std::string& earnedFame, bool applied, bool rankGained) {
+    std::string earned = FormatRewardNumber(earnedFame);
+    if (!applied) {
+        return "Fame. Current Fame Rank: " + std::to_string(curRank) +
+               ". Fame Earned: " + earned + ". Press E to apply.";
+    }
+    if (rankGained) {
+        return "Fame Rank increased to " + std::to_string(curRank) + "! Press E to continue.";
+    }
+    return "Fame applied. Current Fame Rank: " + std::to_string(curRank) + ". Press E to continue.";
+}
+
+static inline std::string FormatKenoCell(
+    int row, int col, const std::string& creatureName, bool selected, bool isWinning, int choicesLeft)
+{
+    std::string out = creatureName.empty() ? "Creature" : creatureName;
+    out += ", Row " + std::to_string(row) + ", Column " + std::to_string(col);
+    if (selected) out += ", selected";
+    if (isWinning) out += ", winning match";
+    if (choicesLeft > 0) {
+        out += ". " + std::to_string(choicesLeft) + (choicesLeft == 1 ? " choice remaining." : " choices remaining.");
+    }
+    return out;
+}
+
+static inline std::string FormatKenoResult(int matches, long long notorietyWin, int chests) {
+    std::string out = "Keno complete. " + std::to_string(matches) + (matches == 1 ? " match" : " matches");
+    if (notorietyWin > 0 || chests > 0) {
+        out += "! You won ";
+        if (notorietyWin > 0) {
+            out += std::to_string(notorietyWin) + " Notoriety";
+            if (chests > 0) out += " and ";
+        }
+        if (chests > 0) {
+            out += std::to_string(chests) + (chests == 1 ? " treasure chest" : " treasure chests");
+        }
+        out += ". Press E to collect your winnings.";
+    } else {
+        out += ". Better luck next time! Press E to exit.";
+    }
+    return out;
+}
+
+static inline std::string FormatScratchCardCell(int row, int col, bool uncovered, int prizeVal, int choicesLeft) {
+    std::string out = "Row " + std::to_string(row) + ", Column " + std::to_string(col);
+    if (uncovered) {
+        out += ", scratched: " + std::to_string(prizeVal);
+    } else {
+        out += ", unscratched";
+    }
+    if (choicesLeft > 0) {
+        out += ". " + std::to_string(choicesLeft) + (choicesLeft == 1 ? " choice left." : " choices left.");
+    }
+    return out;
+}
+
+static inline std::string FormatBoardGameStatus(int spacePos, int turns, bool rolling, bool moving, int rolledDie) {
+    if (moving && rolledDie > 0) {
+        return "You rolled a " + std::to_string(rolledDie) + "!";
+    }
+    if (rolling) {
+        return "Rolling die. Press E to throw.";
+    }
+    if (turns > 0) {
+        return "Space " + std::to_string(spacePos) + " of 24. " +
+               std::to_string(turns) + (turns == 1 ? " turn remaining. " : " turns remaining. ") +
+               "Press E to roll.";
+    }
+    return "Out of turns.";
+}
+
+static inline std::string FormatSlotMachineStatus(int spins, bool running, bool noMatch) {
+    if (running) return "Spinning.";
+    if (spins <= 0) return "Out of spins.";
+    std::string out;
+    if (noMatch) out = "No match. ";
+    out += "You have " + std::to_string(spins) + (spins == 1 ? " spin remaining. " : " spins remaining. ") +
+           "Press E to spin.";
+    return out;
+}
+
+// ============================================================
+// Batch 2: Battle & Party Management
+// Verified from obj_creaturebattlemenu, obj_confirmflee, obj_reorder,
+// obj_creatureselector, obj_levelmatch, obj_renameselect, and obj_specswitch
+// in SiralimUltimate.exe.
+// ============================================================
+
+static inline std::string FormatBattleTurboModeName(int turboMode) {
+    if (turboMode == 1) return "Turbo";
+    if (turboMode == 2) return "Ultra";
+    return "Off";
+}
+
+static inline std::string FormatBattleTurboModeChange(int turboMode, const std::string& localizedName = "") {
+    std::string label = localizedName.empty() ? FormatBattleTurboModeName(turboMode) : localizedName;
+    return "Turbo Mode: " + label;
+}
+
+static inline std::string FormatPartyCreatureSummary(
+    int slot,
+    const std::string& name,
+    int level,
+    const std::string& cls,
+    const std::string& race,
+    bool selectedToSwap = false)
+{
+    std::string out;
+    if (slot > 0) out += "Slot " + std::to_string(slot) + ": ";
+    out += name.empty() ? "Creature" : name;
+    if (level > 0) out += ", Level " + std::to_string(level);
+    if (!cls.empty()) out += ", " + cls;
+    if (!race.empty()) out += ", " + race;
+    if (selectedToSwap) out += ", selected to swap";
+    return out;
+}
+
+static inline std::string FormatReorderHeader(
+    bool swapping,
+    const std::string& pickedName,
+    const std::string& promptText)
+{
+    std::string prompt = promptText;
+    if (prompt.empty()) {
+        prompt = swapping ? "Choose a creature to swap it with."
+                          : "Choose the creature whose position you want to change.";
+    }
+    if (swapping && !pickedName.empty()) {
+        return "Selected: " + pickedName + ". " + prompt;
+    }
+    return prompt;
+}
+
+static inline std::string FormatReorderSwapDone(const std::string& nameA, const std::string& nameB) {
+    if (nameA.empty() || nameB.empty()) return "Swapped creatures.";
+    return "Swapped " + nameA + " and " + nameB + ".";
+}
+
+static inline std::string FormatLevelMatchHeader(
+    const std::string& title,
+    const std::string& sortName,
+    const std::string& powerStr,
+    int highestLvl)
+{
+    std::string out = title.empty() ? "Choose a creature to level up." : title;
+    if (!sortName.empty()) {
+        out += " Sorting by: " + sortName + ".";
+    }
+    if (!powerStr.empty()) {
+        out += " Power: " + FormatRewardNumber(powerStr) + ".";
+    }
+    if (highestLvl > 0) {
+        out += " Max level: " + std::to_string(highestLvl) + ".";
+    }
+    return out;
+}
+
+static inline std::string FormatLevelMatchCreatureEntry(
+    const std::string& name,
+    int level,
+    const std::string& cls,
+    const std::string& race,
+    const std::string& personality,
+    const std::string& traits,
+    int hp, int atk, int intel, int def, int spd,
+    int page, int totalPages, bool includePage)
+{
+    std::string out;
+    if (includePage && totalPages > 1) {
+        out += "Page " + std::to_string(page) + " of " + std::to_string(totalPages) + ". ";
+    }
+    out += name.empty() ? "Creature" : name;
+    if (level > 0) out += ", Level " + std::to_string(level);
+    if (!cls.empty()) out += ", " + cls;
+    if (!race.empty()) out += ", " + race;
+    auto appendSentence = [&](const std::string& part) {
+        if (part.empty()) return;
+        if (!out.empty()) {
+            char b = out.back();
+            out += (b == '.' || b == '!' || b == '?') ? " " : ". ";
+        }
+        out += part;
+    };
+    appendSentence(personality);
+    appendSentence(traits);
+    if (hp >= 0 || atk >= 0) {
+        if (!out.empty()) {
+            char b = out.back();
+            out += (b == '.' || b == '!' || b == '?') ? "" : ".";
+        }
+        bool firstStat = true;
+        auto addStat = [&](const char* lbl, int v) {
+            if (v < 0) return;
+            out += firstStat ? " " : ", ";
+            out += lbl;
+            out += " ";
+            out += std::to_string(v);
+            firstStat = false;
+        };
+        addStat("Health", hp);
+        addStat("Attack", atk);
+        addStat("Intelligence", intel);
+        addStat("Defense", def);
+        addStat("Speed", spd);
+        out += ".";
+    }
+    return out;
+}
+
+static inline std::string FormatLevelMatchDigitHeader(
+    const std::string& critName,
+    int curLvl,
+    int maxLvl,
+    const std::string& powerStr)
+{
+    std::string out = "Choose the level";
+    if (!critName.empty()) out += " for " + critName;
+    out += ".";
+    if (curLvl > 0) out += " Current level: " + std::to_string(curLvl) + ".";
+    if (maxLvl > 0) out += " Maximum level: " + std::to_string(maxLvl) + ".";
+    if (!powerStr.empty()) out += " Power: " + FormatRewardNumber(powerStr) + ".";
+    out += " Use Left and Right to pick digit, Up and Down to adjust, E to confirm.";
+    return out;
+}
+
+static inline bool CanAffordNumericString(const std::string& costRaw, const std::string& haveRaw) {
+    std::string c = FormatRewardNumber(costRaw);
+    std::string h = FormatRewardNumber(haveRaw);
+    if (h.size() != c.size()) return h.size() > c.size();
+    return h >= c;
+}
+
+static inline std::string FormatLevelMatchDigit(
+    int targetLvl,
+    int curLvl,
+    const std::string& costStr,
+    bool canAfford,
+    int digitPos,
+    int digitVal)
+{
+    std::string out = "Level " + std::to_string(targetLvl);
+    if (curLvl > 0 && targetLvl <= curLvl) {
+        out += ". Choose a level higher than " + std::to_string(curLvl);
+    } else if (!costStr.empty()) {
+        out += ". Cost: " + FormatRewardNumber(costStr) + " Power";
+        if (!canAfford) out += ", not enough Power";
+    }
+    out += ", Digit " + std::to_string(digitPos) + ": " + std::to_string(digitVal);
+    return out;
+}
+
+static inline std::string FormatSpecSwitchHeader(
+    const std::string& prompt,
+    const std::string& currentSpec)
+{
+    std::string out = prompt.empty() ? "Choose your desired specialization." : prompt;
+    if (!currentSpec.empty()) {
+        out += " Current specialization: " + currentSpec + ".";
+    }
+    return out;
+}
+
+static inline std::string FormatSpecSwitchEntry(
+    const std::string& specName,
+    bool isCurrent,
+    bool isAscended,
+    const std::string& desc,
+    const std::string& playstyleLabel,
+    const std::string& playstyle,
+    int page, int totalPages, bool includePage)
+{
+    std::string out;
+    if (includePage && totalPages > 1) {
+        out += "Page " + std::to_string(page) + " of " + std::to_string(totalPages) + ". ";
+    }
+    out += specName.empty() ? "Specialization" : specName;
+    if (isCurrent) out += ", current";
+    if (isAscended) out += ", Ascended";
+    if (!desc.empty()) out += ". " + desc;
+    if (!playstyle.empty()) {
+        std::string pLbl = playstyleLabel.empty() ? "Playstyle" : playstyleLabel;
+        out += " " + pLbl + ": " + playstyle;
+    }
+    return out;
+}
+
+// ============================================================
+// Batch 3: Summoning, Fusion & Menagerie (Stable) screens.
+// Verified from obj_summoncreature / obj_summonconfirm / obj_breeding_choose / obj_fusecolorswap /
+// obj_stabledeposit / obj_stablewithdraw / obj_stablegroups / obj_stablerelease(2) / obj_stablelock
+// Create_0 / Draw_64 / KeyPress_* in SiralimUltimate.exe.
+// ============================================================
+
+// Replace the first "{1}" in a localized template (e.g. L_FUSE_CHOOSE_CREATURES, L_STABLEGROUP_NAME).
+static inline std::string FormatTemplate1(const std::string& tmpl, const std::string& val) {
+    std::string out = tmpl;
+    size_t p = out.find("{1}");
+    if (p != std::string::npos) out.replace(p, 3, val);
+    return out;
+}
+
+// "[12]" -> "12" so bracketed counts (obj_summonconfirm "Summon [5] of these creatures.") survive
+// CleanTextForSpeech, which strips [tag] markup.
+static inline std::string FormatBracketNumbers(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size(); i++) {
+        if (s[i] == '[') {
+            size_t j = i + 1;
+            while (j < s.size() && s[j] >= '0' && s[j] <= '9') j++;
+            if (j > i + 1 && j < s.size() && s[j] == ']') {
+                out.append(s, i + 1, j - i - 1);
+                i = j;
+                continue;
+            }
+        }
+        out += s[i];
+    }
+    return out;
+}
+
+static inline std::string FormatPagePrefix(int page, int totalPages, bool include) {
+    if (!include || totalPages <= 1) return std::string();
+    return "Page " + std::to_string(page) + " of " + std::to_string(totalPages) + ". ";
+}
+
+// Header shared by the sortable Menagerie lists: "<prompt> Sorting by: <sort>."
+static inline std::string FormatSortedListHeader(const std::string& prompt, const std::string& sortName) {
+    std::string out = prompt;
+    if (!sortName.empty()) {
+        if (!out.empty()) out += " ";
+        out += "Sorting by: " + sortName + ".";
+    }
+    return out;
+}
+
+// One core in the Summoning list (obj_summoncreature). Draw_64 shows "[qty] Name (Race)", prefixed
+// "! " when the creature is not owned (ds_list_find_index(owned, cid) == -1).
+static inline std::string FormatSummonCoreEntry(
+    const std::string& name,
+    const std::string& race,
+    const std::string& cls,
+    int quantity,
+    bool isNew,
+    int ownedCount,
+    const std::string& traitName,
+    const std::string& traitDesc,
+    int hp, int atk, int intel, int def, int spd,
+    int page, int totalPages, bool includePage)
+{
+    std::string out = FormatPagePrefix(page, totalPages, includePage);
+    out += name.empty() ? "Creature" : name;
+    if (!race.empty()) out += ", " + race;
+    if (!cls.empty()) out += ", " + cls;
+    if (quantity >= 0) out += ", " + std::to_string(quantity) + (quantity == 1 ? " core" : " cores");
+    if (isNew) out += ", new";
+    else if (ownedCount > 0) out += ", owned " + std::to_string(ownedCount);
+    out += ".";
+    if (!traitName.empty()) {
+        out += " Trait: " + traitName;
+        if (!traitDesc.empty()) out += ": " + traitDesc;
+        char b = out.back();
+        if (b != '.' && b != '!' && b != '?') out += ".";
+    }
+    if (hp >= 0) {
+        out += " Health " + std::to_string(hp) + ", Attack " + std::to_string(atk) +
+               ", Intelligence " + std::to_string(intel) + ", Defense " + std::to_string(def) +
+               ", Speed " + std::to_string(spd) + ".";
+    }
+    return out;
+}
+
+// "Summon <name>? You have N cores." header for obj_summonconfirm.
+static inline std::string FormatSummonConfirmHeader(const std::string& name, int quantity) {
+    std::string out = "Summon";
+    if (!name.empty()) out += " " + name;
+    out += "?";
+    if (quantity > 0) out += " You have " + std::to_string(quantity) + (quantity == 1 ? " core." : " cores.");
+    return out;
+}
+
+// One Menagerie Group row: "<group name>, N creatures: <members>." or "<group name>, <emptyText>"
+static inline std::string FormatStableGroupEntry(
+    const std::string& groupName,
+    const std::vector<std::string>& members,
+    const std::string& emptyText,
+    int page, int totalPages, bool includePage)
+{
+    std::string out = FormatPagePrefix(page, totalPages, includePage);
+    out += groupName.empty() ? "Menagerie Group" : groupName;
+    if (members.empty()) {
+        out += ". " + (emptyText.empty() ? std::string("No creatures are assigned to this group.") : emptyText);
+        return out;
+    }
+    out += ", " + std::to_string(members.size()) + (members.size() == 1 ? " creature: " : " creatures: ");
+    for (size_t i = 0; i < members.size(); i++) {
+        if (i) out += ", ";
+        out += members[i];
+    }
+    out += ".";
+    return out;
+}
+
+// Group member as drawn in obj_stablegroups_Draw_64: "Level N Nickname (Name)".
+static inline std::string FormatStableGroupMember(int level, const std::string& nickname, const std::string& baseName) {
+    std::string out;
+    if (level > 0) out += "Level " + std::to_string(level) + " ";
+    out += nickname.empty() ? baseName : nickname;
+    if (!nickname.empty() && !baseName.empty() && baseName != nickname) out += " (" + baseName + ")";
+    return out;
+}
+
+// obj_fusecolorswap_KeyPress_69: sely (1..6) -> value written to crits[selx].fusesort.
+static inline int FuseColorSwapSortForRow(int sely) {
+    switch (sely) {
+        case 1: return 4;
+        case 2: return 0;
+        case 3: return 1;
+        case 4: return 3;
+        case 5: return 2;
+        case 6: return -1;
+        default: return -2;
+    }
+}
+
+// obj_breeding_choose_KeyPress_69: selected (1..6) -> sort passed to scr_Fuse.
+static inline int BreedingAppearanceSortForSlot(int selected) {
+    switch (selected) {
+        case 1: return 2;
+        case 2: return 3;
+        case 3: return 0;
+        case 4: return 1;
+        case 5: return 4;
+        case 6: return -1;
+        default: return -2;
+    }
+}
+
+static inline std::string FormatAppearanceOption(
+    const std::string& creatureName, int option, int total, bool isCurrent)
+{
+    std::string out;
+    if (!creatureName.empty()) out += creatureName + ", ";
+    out += "Option " + std::to_string(option) + " of " + std::to_string(total);
+    if (isCurrent) out += ", current";
+    return out;
+}
+
+// ============================================================
+// Batch 4: Blacksmith, Enchanter & Nether Stones
+// ============================================================
+
+// Trims trailing spaces and ends the text with '.', unless it already ends with . ! ? or :.
+static inline std::string EndWithPeriod(const std::string& s) {
+    std::string out = s;
+    while (!out.empty() && (out.back() == ' ' || out.back() == '\n')) out.pop_back();
+    if (out.empty()) return out;
+    char b = out.back();
+    if (b != '.' && b != '!' && b != '?' && b != ':') out += ".";
+    return out;
+}
+
+// One row of a paged item list (artifacts, Spell Gems, Nether Stones):
+// "[Page X of Y. ]Name, tag1, tag2. Detail."
+static inline std::string FormatForgeItemEntry(
+    const std::string& name,
+    const std::vector<std::string>& tags,
+    const std::string& detail,
+    int page, int totalPages, bool includePage)
+{
+    std::string out = FormatPagePrefix(page, totalPages, includePage);
+    out += name.empty() ? "Item" : name;
+    for (const std::string& t : tags) {
+        if (!t.empty()) out += ", " + t;
+    }
+    out = EndWithPeriod(out);
+    std::string d = EndWithPeriod(detail);
+    if (!d.empty()) out += " " + d;
+    return out;
+}
+
+// "Properties: a, b." or "Properties: none." (labels come from L_B_PROPERTIES / L_B_PROPERTIES_NONE).
+static inline std::string FormatGemProperties(
+    const std::vector<std::string>& props, const std::string& label, const std::string& noneText)
+{
+    std::string out = label.empty() ? std::string("Properties:") : label;
+    std::string joined;
+    for (const std::string& p : props) {
+        std::string item = p;
+        while (!item.empty() && (item.back() == '.' || item.back() == ' ')) item.pop_back();
+        if (item.empty()) continue;
+        if (!joined.empty()) joined += ", ";
+        joined += item;
+    }
+    out += " " + (joined.empty() ? (noneText.empty() ? std::string("none") : noneText) : joined);
+    return EndWithPeriod(out);
+}
+
+// "Charges: 3 / 5." (label from L_B_CHARGES); empty when the gem has no charge data.
+static inline std::string FormatGemCharges(const std::string& label, int cur, int max) {
+    if (cur < 0 || max <= 0) return std::string();
+    return (label.empty() ? std::string("Charges:") : label) + " " + std::to_string(cur) + " / " +
+           std::to_string(max) + ".";
+}
+
+// obj_massgrind_Draw_64 (hardcoded English in the game).
+static inline std::string FormatMassGrindPrompt(const std::string& count, const std::string& cost) {
+    std::string out = "Are you sure you wish to grind all of your extra Runes? In total, you will grind " +
+                      (count.empty() ? std::string("0") : count) + " Runes";
+    if (!cost.empty()) out += ", which costs " + cost + " Essence";
+    return out + ".";
+}
+
+// obj_masstransmute_Draw_64 (hardcoded English in the game).
+static inline std::string FormatMassTransmutePrompt(const std::string& count) {
+    return "Are you sure you wish to grind all your unlocked, unequipped Spell Gems? In total, you will grind " +
+           (count.empty() ? std::string("0") : count) + " Spell Gems.";
+}
+
+// obj_conversion stages 0/1: "Brimstone, you have 1,234".
+static inline std::string FormatConversionResourceRow(const std::string& name, const std::string& have,
+                                                      bool isSource) {
+    std::string out = name.empty() ? std::string("Resource") : name;
+    if (!have.empty()) out += ", you have " + have;
+    if (isSource) out += ", converting from this";
+    return out;
+}
+
+// obj_conversion stage 2 (digit editor): "Convert 500 Brimstone into 250 Crystal, Digit 2: 0".
+static inline std::string FormatConversionAmount(
+    const std::string& amount, const std::string& fromName,
+    const std::string& yield, const std::string& toName,
+    int digitPos, int digitVal)
+{
+    std::string out = "Convert " + (amount.empty() ? std::string("0") : amount);
+    if (!fromName.empty()) out += " " + fromName;
+    if (!yield.empty()) {
+        out += " into " + yield;
+        if (!toName.empty()) out += " " + toName;
+    }
+    out += ", Digit " + std::to_string(digitPos) + ": " + std::to_string(digitVal);
+    return out;
+}
+
+// obj_transmogrify costume row: "Name, Race" or "Name, Skin".
+static inline std::string FormatTransmogEntry(
+    const std::string& name, const std::string& race, bool isSkin,
+    int page, int totalPages, bool includePage)
+{
+    std::string out = FormatPagePrefix(page, totalPages, includePage);
+    out += name.empty() ? "Costume" : name;
+    if (isSkin) out += ", Skin";
+    else if (!race.empty()) out += ", " + race;
+    return out;
+}
+
+// obj_transmogrify items[] entries are creature ids (numbers) or "S<skinId>" strings.
+// Returns the skin id for an "S<n>" entry, else -1.
+static inline int TransmogSkinId(const std::string& entry) {
+    if (entry.size() < 2 || entry[0] != 'S') return -1;
+    int v = 0;
+    for (size_t i = 1; i < entry.size(); i++) {
+        if (entry[i] < '0' || entry[i] > '9') return -1;
+        v = v * 10 + (entry[i] - '0');
+    }
+    return v;
+}
+
+// ============================================================
+// Batch 5: Endgame — Godforge, Reliquary, Anointments, Guilds, Projects, Arena
+// ============================================================
+
+// Replace "{1}" and "{2}" in a localized template (e.g. L_ARENA_DRAFT_CHOOSE, L_RELIQUARY_RANKBONUS).
+static inline std::string FormatTemplate2(const std::string& tmpl, const std::string& v1, const std::string& v2) {
+    std::string out = tmpl;
+    size_t p = out.find("{1}");
+    if (p != std::string::npos) out.replace(p, 3, v1);
+    p = out.find("{2}");
+    if (p != std::string::npos) out.replace(p, 3, v2);
+    return out;
+}
+
+// obj_godforge_Draw_64 switch on the god id (0..30, the scr_GodName ids): the lcz key of the upgrade it
+// grants. Decoded from the switch's key map + jump table (Draw_64 @ exe+0x6eb2486 / table exe+0x6eb5788).
+static inline const char* GodforgeBonusKey(int godId) {
+    static const char* const kKeys[31] = {
+        "L_GODFORGE_LIFE",        "L_GODFORGE_DEATH",     "L_GODFORGE_NATURE",       "L_GODFORGE_SORCERY",
+        "L_GODFORGE_CHAOS",       "L_GODFORGE_GRASSLAND", "L_GODFORGE_WINTER",       "L_GODFORGE_DUNGEON",
+        "L_GODFORGE_CAVE",        "L_GODFORGE_DESERT",    "L_GODFORGE_ISLAND",       "L_GODFORGE_UNDERWATER",
+        "L_GODFORGE_SPACE",       "L_GODFORGE_JUNGLE",    "L_GODFORGE_FOREIGNKINGDOM","L_GODFORGE_VOID",
+        "L_GODFORGE_REACTOR",     "L_GODFORGE_AUTUMN",    "L_GODFORGE_PURGATORY",    "L_GODFORGE_BLOODBONE",
+        "L_GODFORGE_GEM",         "L_GODFORGE_CALIBAN",   "L_GODFORGE_ALEXANDRIA",   "L_GODFORGE_ANNELTHA",
+        "L_GODFORGE_ARIAMAKI",    "L_GODFORGE_GENAROS",   "L_GODFORGE_MUSE",         "L_GODFORGE_RECLUSA",
+        "L_GODFORGE_ROBO",        "L_GODFORGE_SHALLAN",   "L_GODFORGE_TMEREMRGO",
+    };
+    return (godId >= 0 && godId < 31) ? kKeys[godId] : nullptr;
+}
+
+// obj_godforge_KeyPress_69 sets self.c to the god's summon creature, then requires global.summon[c] >= 100
+// (mana). Decoded from the KeyPress switch (table exe+0x6eb7fe4). God 21 (Caliban) has no case: -1.
+static inline int GodforgeManaCreature(int godId) {
+    static const int kC[31] = {
+        726, 729, 733, 740, 736, 727, 728, 735, 734, 737, 732, 730, 738, 739, 731, 952,
+        953, 951, 954, 949, 950, -1, 1095, 1096, 1097, 1098, 1099, 1100, 1101, 1102, 1103,
+    };
+    return (godId >= 0 && godId < 31) ? kC[godId] : -1;
+}
+
+// scr_KnowledgeGetRank2 result -> rank letter (obj_charmcandle_Draw_64: 6=S, 5=A, 4=B, 3=C, 2=D, 1=E, 0=F).
+static inline std::string KnowledgeRankLetter(int rank) {
+    static const char kL[7] = { 'F', 'E', 'D', 'C', 'B', 'A', 'S' };
+    if (rank < 0 || rank > 6) return std::string();
+    return std::string(1, kL[rank]);
+}
+
+// Project mission types (obj_projectlist.mission): 0 Hunt, 1 Assassination, 2 Pilgrimage, 3 Training.
+static inline const char* ProjectMissionTitleKey(int mission) {
+    switch (mission) {
+        case 0: return "L_PROJECTS_HUNT_TITLE";
+        case 1: return "L_PROJECTS_ASSASSINATION_TITLE";
+        case 2: return "L_PROJECTS_PILGRIMAGE_TITLE";
+        case 3: return "L_PROJECTS_TRAINING_TITLE";
+    }
+    return nullptr;
+}
+
+// Strip a leading "<name>" (and following ". , :" / spaces) from a detail string that repeats it.
+static inline std::string StripLeadingName(const std::string& detail, const std::string& name) {
+    if (name.empty() || detail.size() < name.size() || detail.compare(0, name.size(), name) != 0) return detail;
+    size_t p = name.size();
+    while (p < detail.size() && (detail[p] == '.' || detail[p] == ',' || detail[p] == ':' || detail[p] == ' ')) p++;
+    return detail.substr(p);
+}
+
+// "Name, tag, tag. detail" for one Batch 5 row (no page prefix).
+static inline std::string FormatB5Row(const std::string& name, const std::vector<std::string>& tags,
+                                      const std::string& detail) {
+    std::string out = name;
+    for (const std::string& t : tags) if (!t.empty()) out += (out.empty() ? "" : ", ") + t;
+    out = EndWithPeriod(out);
+    std::string d = EndWithPeriod(detail);
+    if (!d.empty()) out += (out.empty() ? "" : " ") + d;
+    return out;
+}
+
+// ------------------------------------------------------------
+// Batch 6 helpers (macros, item sets, hotkeys, toggles, quest log).
+// ------------------------------------------------------------
+
+// Macro picker lists store internal codes such as "3,-1" or "12,5" next to the display text.
+static inline bool IsMacroCodeString(const std::string& s) {
+    if (s.empty()) return false;
+    int commas = 0;
+    for (char c : s) {
+        if (c == ',') { if (++commas > 1) return false; continue; }
+        if (!((c >= '0' && c <= '9') || c == '-' || c == '.')) return false;
+    }
+    return commas == 1;
+}
+
+// A macro is stored as lines joined with ';' (scr_MacroGetList = str_split(macro, ";")).
+static inline std::vector<std::string> SplitMacroLines(const std::string& macro) {
+    std::vector<std::string> out;
+    std::string cur;
+    for (char c : macro) {
+        if (c == ';') { if (!cur.empty()) out.push_back(cur); cur.clear(); }
+        else cur += c;
+    }
+    if (!cur.empty()) out.push_back(cur);
+    return out;
+}
+
+// "Line N: text." for one macro line.
+static inline std::string FormatMacroLine(int n, const std::string& text) {
+    return EndWithPeriod("Line " + std::to_string(n) + ": " + (text.empty() ? std::string("unknown") : text));
+}
+
+// global.md_infinitehealth: 0 Nobody, 1 Allies, 2 Enemies, 3 Both (obj_mdmenu Draw_64 order).
+static inline const char* MdInfiniteHealthKey(int v) {
+    switch (v) {
+        case 1: return "L_MD_ALLIES";
+        case 2: return "L_MD_ENEMIES";
+        case 3: return "L_MD_BOTH";
+    }
+    return "L_MD_NOBODY";
+}
+
+// Macro editor header key for mode 1 (choose a macro), by the action menu row (1..4).
+static inline const char* MacroSelectKeyForAction(int menuSelected) {
+    switch (menuSelected) {
+        case 2: return "L_MACRO_SELECT_RENAME";
+        case 3: return "L_MACRO_SELECT_COPY";
+        case 4: return "L_MACRO_SELECT_CLEAR";
+    }
+    return "L_MACRO_SELECT_EDIT";
+}
+
+// Macro editor header key for mode 3 (choose a line), by the edit menu row (2 remove, 3 up, 4 down).
+static inline const char* MacroLineKeyForAction(int menuSelected2) {
+    switch (menuSelected2) {
+        case 3: return "L_MACRO_SELECT_MOVEUP_MACRO";
+        case 4: return "L_MACRO_SELECT_MOVEDOWN_MACRO";
+    }
+    return "L_MACRO_SELECT_REMOVELINE_MACRO";
+}
+
+// Strip GM markup brackets from a short header like "[[Macro Editor]" -> "Macro Editor".
+static inline std::string StripBrackets(const std::string& s) {
+    std::string out;
+    for (char c : s) if (c != '[' && c != ']') out += c;
+    return out;
+}
+
+// ------------------------------------------------------------
+// Batch 7 helpers (cosmetics, cards, credits book, library, decoration mode).
+// ------------------------------------------------------------
+
+// True for a bare localization key such as "L_ACC_BLAZINGAURA" (upper case, digits, '_', apostrophe).
+static inline bool IsLczKeyString(const std::string& s) {
+    if (s.size() < 3 || s[0] != 'L' || s[1] != '_') return false;
+    for (char c : s)
+        if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '\'')) return false;
+    return true;
+}
+
+// obj_creditsbook: the left-hand category (1-based, order of obj_creditsbook_Draw_64) -> name array.
+static inline const char* CreditsBookCategoryVar(int ind) {
+    static const char* const kVars[] = { "spec", "godrealm", "race", "nether", "crit", "spell", "trait",
+                                         "decor", "costume", "npc", "digitalrelease", "addon" };
+    if (ind < 1 || ind > 12) return nullptr;
+    return kVars[ind - 1];
+}
+
+// One page of a name list: "Page p of P. a, b, c." (page is 1-based, clamped).
+static inline std::string FormatNamePage(const std::vector<std::string>& names, int page, int perPage) {
+    if (names.empty()) return std::string();
+    if (perPage < 1) perPage = (int)names.size();
+    int pages = ((int)names.size() + perPage - 1) / perPage;
+    if (page < 1) page = 1;
+    if (page > pages) page = pages;
+    std::string out;
+    if (pages > 1) out = "Page " + std::to_string(page) + " of " + std::to_string(pages) + ". ";
+    int start = (page - 1) * perPage;
+    int stop  = start + perPage;
+    if (stop > (int)names.size()) stop = (int)names.size();
+    for (int i = start; i < stop; i++) {
+        if (i > start) out += ", ";
+        out += names[i];
+    }
+    return out + ".";
+}
+
+// obj_decstyler: type 0..4 -> header key, global name table and current-style variable.
+struct DecStylerInfo { const char* headerKey; const char* headerFallback; const char* table; const char* current; };
+static inline DecStylerInfo DecStylerTypeInfo(int type) {
+    switch (type) {
+        case 1:  return { "L_MENU_DEC_SETFLOOR",   "Set Floor Style",      "flo", "dec_floor" };
+        case 2:  return { "L_MENU_DEC_SETBG",      "Set Background Style", "bac", "dec_background" };
+        case 3:  return { "L_MENU_DEC_SETMUSIC",   "Set Music",            "mus", "dec_music" };
+        case 4:  return { "L_MENU_DEC_SETWEATHER", "Set Weather",          "wea", "dec_weather" };
+        default: return { "L_MENU_DEC_SETWALL",    "Set Wall Style",       "wal", "dec_wall" };
+    }
+}
+
+// obj_accessory: header key per step (0 = slot list, 1 = edit menu, 2 = accessory list).
+static inline const char* AccessoryStepKey(int step) {
+    switch (step) {
+        case 1:  return "L_ACCESSORY_STEP2";
+        case 2:  return "L_ACCESSORY_STEP3";
+        default: return "L_ACCESSORY_STEP1";
+    }
+}
+
+// ------------------------------------------------------------
+// Batch 8 helpers (shared option dialog, save confirm, cloud storage, corrupt-data warning).
+// ------------------------------------------------------------
+
+// obj_optionmessage.message is "Speaker:\nText" until its Step_0 rewrites it to "[u]Speaker[/u]\nText"
+// (the colon removed). Both forms become "Speaker: Text" so the header does not change (and get
+// re-spoken) when the rewrite happens. A newline may be real or a literal backslash-n.
+static inline std::string NormalizeSpeakerMessage(const std::string& raw) {
+    auto skipBreaks = [&](size_t p) {
+        for (;;) {
+            if (p < raw.size() && (raw[p] == '\n' || raw[p] == '\r' || raw[p] == ' ')) { p++; continue; }
+            if (p + 1 < raw.size() && raw[p] == '\\' && raw[p + 1] == 'n') { p += 2; continue; }
+            return p;
+        }
+    };
+    if (raw.compare(0, 3, "[u]") == 0) {
+        size_t close = raw.find("[/u]", 3);
+        if (close != std::string::npos && close - 3 <= 48) {
+            std::string name = raw.substr(3, close - 3);
+            while (!name.empty() && (name.back() == ':' || name.back() == ' ')) name.pop_back();
+            std::string rest = raw.substr(skipBreaks(close + 4));
+            if (name.empty()) return rest;
+            return rest.empty() ? name : name + ": " + rest;
+        }
+    }
+    size_t colon = raw.find(':');
+    if (colon != std::string::npos && colon > 0 && colon <= 48) {
+        size_t after = colon + 1;
+        bool brk = (after < raw.size() && (raw[after] == '\n' || raw[after] == '\r')) ||
+                   (after + 1 < raw.size() && raw[after] == '\\' && raw[after + 1] == 'n');
+        if (brk) return raw.substr(0, colon) + ": " + raw.substr(skipBreaks(after));
+    }
+    return raw;
+}
+
+// L_PS_CORRUPT_DATA ends with a console prompt ("Press the X button to continue."). Removes the
+// sentence that starts with "Press the " and contains " button" so the PC key hint can be added.
+static inline std::string StripButtonPromptSentence(const std::string& text) {
+    size_t p = text.find("Press the ");
+    if (p == std::string::npos) return text;
+    size_t dot = text.find('.', p);
+    size_t btn = text.find(" button", p);
+    if (btn == std::string::npos || (dot != std::string::npos && btn > dot)) return text;
+    std::string out = text.substr(0, p);
+    if (dot != std::string::npos) out += text.substr(dot + 1);
+    size_t e = out.find_last_not_of(" ,\t");
+    return e == std::string::npos ? std::string() : out.substr(0, e + 1);
+}
+
+// obj_cloudhandling panels by state (decoded from Draw_64 / KeyPress_83 / KeyPress_87):
+// 0 = main (items[] / itemSelected, the left menu), 1 = import: cloud files (clouds[1..5] /
+// cloudselected), 2 = export: local saves (local[1..5] / localselected), 3 and 5 = export: cloud slot,
+// 4 = import: local slot.
+struct CloudPanelInfo {
+    const char* titleKey;    const char* titleFallback;
+    const char* explainKey;  const char* explainFallback;
+    const char* arr;         const char* selVar;
+    bool        slots;       // 1..5 save-slot list (else the main items[] menu)
+};
+static inline CloudPanelInfo CloudPanelForState(int state) {
+    switch (state) {
+        case 1:  return { "L_CLOUD_IMPORT_FILE", "Import File", "L_CLOUD_IMPORT_EXPLAIN",
+                          "Below is a list of files associated with your Cloud ID. Choose the file you want to import.",
+                          "clouds", "cloudselected", true };
+        case 2:  return { "L_CLOUD_EXPORT_FILE", "Export File", "L_CLOUD_EXPORT_EXPLAIN",
+                          "Choose the file you want to export to the cloud. You can import this file on a different device later on.",
+                          "local", "localselected", true };
+        case 3:
+        case 5:  return { "L_CLOUD_EXPORT_FILE", "Export File", "L_CLOUD_EXPORT_EXPLAIN2",
+                          "Choose the cloud slot where you'd like to export the file to.",
+                          "clouds", "cloudselected", true };
+        case 4:  return { "L_CLOUD_IMPORT_FILE", "Import File", "L_CLOUD_IMPORT2_EXPLAIN",
+                          "Choose the slot where you'd like to import the file.",
+                          "local", "localselected", true };
+        default: return { "L_CLOUD_SAVING_TITLE", "Cloud Saving", "L_CLOUD_EXPLAIN", "",
+                          "items", "itemSelected", false };
+    }
+}

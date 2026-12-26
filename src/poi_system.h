@@ -1,0 +1,1293 @@
+// poi_system.h — Point of Interest discovery, categorization, and cycling
+// Cycles through nearby objects with [ ] keys, announces direction/distance
+
+#pragma once
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+// ============================================================
+// Decoration name lookup — maps .did values to localized names
+// ============================================================
+
+#define MAX_DECORATION_NAMES 3000
+#define MAX_DEC_NAME_LEN 80
+
+static char g_decorationNames[MAX_DECORATION_NAMES][MAX_DEC_NAME_LEN];
+static int  g_decorationNameCount = 0;
+static bool g_decorationNamesLoaded = false;
+
+// Load decoration names from localization/decorations.csv
+// CSV format: Tag,Notes,English,Japanese,...
+// did is 1-based: did=1 → first data row
+static void LoadDecorationNames() {
+    if (g_decorationNamesLoaded) return;
+    g_decorationNamesLoaded = true;
+
+    // Get game directory from exe path
+    char csvPath[MAX_PATH];
+    GetModuleFileNameA(NULL, csvPath, MAX_PATH);
+    char* lastSlash = strrchr(csvPath, '\\');
+    if (lastSlash) {
+        strcpy(lastSlash + 1, "localization\\decorations.csv");
+    }
+
+    FILE* f = fopen(csvPath, "r");
+    if (!f) {
+        LogMsg("[DEC] Failed to open decorations.csv at: %s", csvPath);
+        return;
+    }
+
+    char line[4096];
+    int lineNum = 0;
+    while (fgets(line, sizeof(line), f) && g_decorationNameCount < MAX_DECORATION_NAMES) {
+        lineNum++;
+        if (lineNum == 1) continue; // skip header
+
+        // Find the English column (3rd field, index 2)
+        // Format: Tag,Notes,English,...
+        int commaCount = 0;
+        const char* englishStart = NULL;
+        const char* englishEnd = NULL;
+        for (const char* p = line; *p; p++) {
+            if (*p == ',') {
+                commaCount++;
+                if (commaCount == 2) englishStart = p + 1;
+                if (commaCount == 3) { englishEnd = p; break; }
+            }
+        }
+
+        if (englishStart && englishEnd && englishEnd > englishStart) {
+            int len = (int)(englishEnd - englishStart);
+            if (len >= MAX_DEC_NAME_LEN) len = MAX_DEC_NAME_LEN - 1;
+            strncpy(g_decorationNames[g_decorationNameCount], englishStart, len);
+            g_decorationNames[g_decorationNameCount][len] = '\0';
+        } else {
+            g_decorationNames[g_decorationNameCount][0] = '\0';
+        }
+        g_decorationNameCount++;
+    }
+
+    fclose(f);
+    LogMsg("[DEC] Loaded %d decoration names from CSV", g_decorationNameCount);
+}
+
+// Look up decoration name by did (1-based index)
+static const char* GetDecorationName(int did) {
+    if (!g_decorationNamesLoaded) LoadDecorationNames();
+    int idx = did - 1; // did is 1-based
+    if (idx >= 0 && idx < g_decorationNameCount && g_decorationNames[idx][0]) {
+        return g_decorationNames[idx];
+    }
+    return NULL;
+}
+
+// ============================================================
+// NPC Interaction Point Learning
+// Records the player's position when NPC dialog triggers.
+// Used to guide the beacon to the actual interaction spot.
+// Persists to a file so it carries across sessions.
+// ============================================================
+
+struct NPCInteractPoint {
+    char name[48];      // NPC/decoration name (e.g., "Menagerie", "Blacksmith")
+    double x, y;        // player position when interaction triggered
+    int face;           // player facing (degrees) at that moment, -1 = unknown (older files)
+};
+
+#define MAX_INTERACT_POINTS 32
+static NPCInteractPoint g_interactPoints[MAX_INTERACT_POINTS];
+static int g_interactPointCount = 0;
+static bool g_interactPointsLoaded = false;
+
+static const char* GetInteractPointsPath() {
+    static char path[MAX_PATH] = "";
+    if (!path[0]) {
+        GetModuleFileNameA(NULL, path, MAX_PATH);
+        char* lastSlash = strrchr(path, '\\');
+        if (lastSlash) strcpy(lastSlash + 1, "npc_interact_points.txt");
+    }
+    return path;
+}
+
+static void LoadInteractPoints() {
+    if (g_interactPointsLoaded) return;
+    g_interactPointsLoaded = true;
+
+    FILE* f = fopen(GetInteractPointsPath(), "r");
+    if (!f) return;
+
+    char line[256];
+    while (fgets(line, sizeof(line), f) && g_interactPointCount < MAX_INTERACT_POINTS) {
+        // Format: Name,X,Y
+        char* comma1 = strchr(line, ',');
+        if (!comma1) continue;
+        char* comma2 = strchr(comma1 + 1, ',');
+        if (!comma2) continue;
+
+        *comma1 = '\0';
+        *comma2 = '\0';
+
+        NPCInteractPoint& pt = g_interactPoints[g_interactPointCount];
+        strncpy(pt.name, line, sizeof(pt.name) - 1);
+        pt.name[sizeof(pt.name) - 1] = '\0';
+        pt.x = atof(comma1 + 1);
+        pt.y = atof(comma2 + 1);
+        char* comma3 = strchr(comma2 + 1, ',');   // optional 4th field: facing
+        pt.face = comma3 ? atoi(comma3 + 1) : -1;
+        g_interactPointCount++;
+    }
+    fclose(f);
+    LogMsg("[NPC-IP] Loaded %d interaction points from file", g_interactPointCount);
+}
+
+static void SaveInteractPoints() {
+    FILE* f = fopen(GetInteractPointsPath(), "w");
+    if (!f) return;
+    for (int i = 0; i < g_interactPointCount; i++) {
+        fprintf(f, "%s,%.0f,%.0f,%d\n", g_interactPoints[i].name, g_interactPoints[i].x, g_interactPoints[i].y,
+                g_interactPoints[i].face);
+    }
+    fclose(f);
+}
+
+// Record an interaction point for an NPC (updates existing or adds new)
+static void LearnInteractPoint(const char* npcName, double playerX, double playerY, int face = -1) {
+    if (!npcName || !npcName[0]) return;
+    if (!g_interactPointsLoaded) LoadInteractPoints();
+
+    // Update existing entry
+    for (int i = 0; i < g_interactPointCount; i++) {
+        if (_stricmp(g_interactPoints[i].name, npcName) == 0) {
+            g_interactPoints[i].x = playerX;
+            g_interactPoints[i].y = playerY;
+            g_interactPoints[i].face = face;
+            SaveInteractPoints();
+            DebugLog("[NPC-IP] Updated: %s -> (%.0f, %.0f)", npcName, playerX, playerY);
+            return;
+        }
+    }
+
+    // Add new entry
+    if (g_interactPointCount < MAX_INTERACT_POINTS) {
+        NPCInteractPoint& pt = g_interactPoints[g_interactPointCount];
+        strncpy(pt.name, npcName, sizeof(pt.name) - 1);
+        pt.name[sizeof(pt.name) - 1] = '\0';
+        pt.x = playerX;
+        pt.y = playerY;
+        pt.face = face;
+        g_interactPointCount++;
+        SaveInteractPoints();
+        DebugLog("[NPC-IP] Learned: %s -> (%.0f, %.0f)", npcName, playerX, playerY);
+    }
+}
+
+// Look up learned interaction point for an NPC, returns true if found.
+// Matches exact name ("Everett", "Menagerie") AND the function suffix or character prefix of
+// "Character, Function" display names (e.g. "Nortah, Menagerie" -> "Menagerie" or "Nortah").
+static bool GetInteractPoint(const char* npcName, double& outX, double& outY, int* outFace = NULL) {
+    if (!npcName || !npcName[0]) return false;
+    if (!g_interactPointsLoaded) LoadInteractPoints();
+
+    const char* comma = strstr(npcName, ", ");
+    const char* suffix = comma ? (comma + 2) : NULL;
+    size_t prefixLen = comma ? (size_t)(comma - npcName) : 0;
+
+    for (int i = 0; i < g_interactPointCount; i++) {
+        const char* saved = g_interactPoints[i].name;
+        if (_stricmp(saved, npcName) == 0 ||
+            (suffix && _stricmp(saved, suffix) == 0) ||
+            (prefixLen > 0 && strlen(saved) == prefixLen && _strnicmp(saved, npcName, prefixLen) == 0)) {
+            outX = g_interactPoints[i].x;
+            outY = g_interactPoints[i].y;
+            if (outFace) *outFace = g_interactPoints[i].face;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Map dialog speaker names to POI decoration names
+// e.g., "Sabon" -> "Blacksmith", "Nortah" -> "Menagerie", "Rhea" -> "Enchanter"
+static const char* MapSpeakerToNPC(const char* speaker) {
+    if (!speaker) return NULL;
+    if (_stricmp(speaker, "Sabon") == 0) return "Blacksmith";
+    if (_stricmp(speaker, "Nortah") == 0) return "Menagerie";
+    if (_stricmp(speaker, "Rhea") == 0) return "Enchanter";
+    if (_stricmp(speaker, "Everett") == 0) return "Everett";
+    if (_stricmp(speaker, "Caliban") == 0) return "Caliban";
+    if (_stricmp(speaker, "Hebron") == 0) return "Hebron";
+    if (_stricmp(speaker, "Damaos") == 0) return "Damaos";
+    // For unknown speakers, return the speaker name itself as fallback
+    return speaker;
+}
+
+// Map decoration functional names to NPC character names for POI display
+// Returns "CharacterName, Function" if known, NULL if not an NPC
+static const char* MapDecorationToNPCName(const char* decName) {
+    if (!decName) return NULL;
+    struct { const char* decoration; const char* npcName; } mappings[] = {
+        // Castle core NPCs
+        { "Player Spawn Location",          "Everett" },
+        { "Blacksmith",                     "Sabon, Blacksmith" },
+        { "Enchanter",                      "Rhea, Enchanter" },
+        { "Menagerie",                      "Nortah, Menagerie" },
+        { "Fusion Lab",                     "Castor, Fusion Lab" },
+        { "Summoning Brazier",              "Castor, Summoning Brazier" },
+        { "Nether Shop",                    "Ned, Nether Shop" },
+        { "Reliquary",                      "Elize, Reliquary" },
+        { "Arena",                          "Reid, Arena" },
+        // Guilds
+        { "Chaos Guild",                    "Riddle, Chaos Guild" },
+        { "Death Guild",                    "Jahithber, Death Guild" },
+        { "Life Guild",                     "Jerd, Life Guild" },
+        { "Nature Guild",                   "Nettle, Nature Guild" },
+        { "Sorcery Guild",                  "Brevik, Sorcery Guild" },
+        // Gambling Dwarves
+        { "Gambling Dwarf (Slot Machine)",  "Stinky, Slot Machine" },
+        { "Gambling Dwarf (Scratch Card)",  "Frisky, Scratch Card" },
+        { "Gambling Dwarf (Keno)",          "Sleezy, Keno" },
+        { "Gambling Dwarf (Board Game)",    "Spicy, Board Game" },
+    };
+    for (int i = 0; i < (int)(sizeof(mappings) / sizeof(mappings[0])); i++) {
+        if (_stricmp(decName, mappings[i].decoration) == 0) {
+            return mappings[i].npcName;
+        }
+    }
+    return NULL; // not a named NPC, keep decoration name as-is
+}
+
+// ============================================================
+// POI Categories
+// ============================================================
+
+enum POICategory {
+    CAT_NPC = 0,
+    CAT_CHEST,
+    CAT_SHRINE,
+    CAT_PORTAL,
+    CAT_BREAKABLE,
+    CAT_OBJECT,
+    CAT_COUNT
+};
+
+static const char* g_categoryNames[CAT_COUNT] = {
+    "NPCs",
+    "Chests",
+    "Shrines",
+    "Exits",
+    "Breakables",
+    "Objects"
+};
+
+// ============================================================
+// POI object definitions — auto-generated from data.win + SiralimUltimate.exe
+// Covers all 294 genuine interactive realm objects across all biomes
+// (chests, shrines, portals, realm NPCs like Nomads, realm objects like Firewood, breakables).
+// ============================================================
+#include "realm_objects.h"
+
+// Dynamically discovered portal/warp object types (obj_*portal*, obj_*_warp)
+// Catches any portal/warp not already listed in realm_objects.h automatically.
+struct PortalObjEntry {
+    int objIndex;
+    char cleanName[48];
+};
+
+#define MAX_PORTAL_TYPES 48
+static PortalObjEntry g_portalTypes[MAX_PORTAL_TYPES];
+static int g_portalTypeCount = 0;
+
+// ============================================================
+// Dynamically discovered NPC object types (obj_npc_*, obj_genericnpc, obj_decoration)
+// Discovered during PROBE_EXPLORE_INSTANCES by name prefix matching
+// ============================================================
+
+struct NPCObjEntry {
+    int objIndex;
+    char cleanName[48];   // human-readable: "obj_npc_breeding" -> "Breeding"
+    bool isDecoration;     // obj_decoration: only include instances with .text
+};
+
+#define MAX_NPC_TYPES 64
+static NPCObjEntry g_npcTypes[MAX_NPC_TYPES];
+static int g_npcTypeCount = 0;
+
+// ============================================================
+// POI entry storage
+// ============================================================
+
+struct POIEntry {
+    double instanceId;
+    int objectIndex;
+    double x, y;
+    char name[64];
+    POICategory category;
+};
+
+#define MAX_POIS 256
+static POIEntry g_pois[MAX_POIS];
+static int g_poiCount = 0;
+
+// Per-category cycling state
+static int g_currentCategory = 0;
+static int g_categorySelIdx[CAT_COUNT] = {};  // current selection index per category
+static int g_activePOI = -1;                  // index into g_pois
+static bool g_poisScanned = false;
+
+// ------------------------------------------------------------
+// Unified navigation list — one distance-sorted list the player browses
+// with [ ] keys. Filter (Ctrl+[ ]) narrows it to a single category, or
+// "All" (g_navFilter == -1). Rebuilt fresh on every keypress so it always
+// reflects live positions (graph-a11y: read live state, never cache stale).
+// ------------------------------------------------------------
+static int g_navList[MAX_POIS];   // indices into g_pois, nearest first
+static int g_navListCount = 0;
+static int g_navSel = -1;         // index into g_navList (the browsed entry)
+static int g_navFilter = -1;      // -1 = All, else a POICategory
+
+// Wall-avoiding A* guidance toward the active beacon target.
+// Uses a lazy per-room walkability cache backed by GM's position_meeting(obj_Wall / obj_collision)
+// and solid obj_interact / obj_castledebris checks. Steers BOTH the 2D audio beacon and spoken
+// "Go <dir>" announcements around walls toward the next doorway/corner waypoint.
+static bool g_guideActive = false;
+static char g_guideLastDir[16] = "";
+static int  g_guideLastTileX = -999;
+static int  g_guideLastTileY = -999;
+static unsigned char g_navTileCache[NAV_GRID_MAX * NAV_GRID_MAX] = {}; // 0=unknown, 1=walkable, 2=blocked
+
+static inline void ClearNavTileCache() {
+    memset(g_navTileCache, 0, sizeof(g_navTileCache));
+}
+
+static inline int WorldToTileCoord(double px) {
+    return (int)floor((px + g_cellSize * 0.5) / g_cellSize);
+}
+
+static bool NavIsTileWalkable(CInstance* self, CInstance* other, int cx, int cy, double playerInstId) {
+    if (cx < 0 || cx >= NAV_GRID_MAX || cy < 0 || cy >= NAV_GRID_MAX) return false;
+    int idx = cy * NAV_GRID_MAX + cx;
+    if (g_navTileCache[idx] != 0) return g_navTileCache[idx] == 1;
+
+    double px = cx * (double)g_cellSize + g_cellSize * 0.5;
+    double py = cy * (double)g_cellSize + g_cellSize * 0.5;
+    bool blocked = false;
+
+    if (g_fn_position_meeting) {
+        if (g_objIdx_wall >= 0) {
+            RValue args[3], res;
+            MakeRealRValue(&args[0], px);
+            MakeRealRValue(&args[1], py);
+            MakeRealRValue(&args[2], (double)g_objIdx_wall);
+            memset(&res, 0, sizeof(res));
+            g_fn_position_meeting(res, self, other, 3, args);
+            if (RValueToDouble(res) > 0.5) blocked = true;
+        }
+        if (!blocked && g_objIdx_collision >= 0) {
+            RValue args[3], res;
+            MakeRealRValue(&args[0], px);
+            MakeRealRValue(&args[1], py);
+            MakeRealRValue(&args[2], (double)g_objIdx_collision);
+            memset(&res, 0, sizeof(res));
+            g_fn_position_meeting(res, self, other, 3, args);
+            if (RValueToDouble(res) > 0.5) blocked = true;
+        }
+    }
+
+    if (!blocked && g_fn_instance_position) {
+        if (g_objIdx_interact >= 0) {
+            RValue args[3], res;
+            MakeRealRValue(&args[0], px);
+            MakeRealRValue(&args[1], py);
+            MakeRealRValue(&args[2], (double)g_objIdx_interact);
+            memset(&res, 0, sizeof(res));
+            g_fn_instance_position(res, self, other, 3, args);
+            double id = RValueToDouble(res);
+            if (id > 100000.0 && ReadInstanceReal(self, other, id, "solid", 0) > 0.5)
+                blocked = true;
+        }
+        if (!blocked && g_objIdx_castledebris >= 0) {
+            RValue args[3], res;
+            MakeRealRValue(&args[0], px);
+            MakeRealRValue(&args[1], py);
+            MakeRealRValue(&args[2], (double)g_objIdx_castledebris);
+            memset(&res, 0, sizeof(res));
+            g_fn_instance_position(res, self, other, 3, args);
+            double id = RValueToDouble(res);
+            if (id > 100000.0 && id != playerInstId && ReadInstanceReal(self, other, id, "solid", 0) > 0.5)
+                blocked = true;
+        }
+    }
+
+    g_navTileCache[idx] = blocked ? 2 : 1;
+    return !blocked;
+}
+
+static const char* ComputeDirection(double fromX, double fromY, double toX, double toY);
+
+// Compute wall-avoiding A* steering waypoint and recommended 8-way direction from the player
+// to (targetX, targetY). Falls back cleanly to straight-line if no path is found.
+static bool ComputeNavWaypoint(CInstance* self, CInstance* other,
+                               double targetX, double targetY,
+                               double& outSteerX, double& outSteerY,
+                               const char*& outDir) {
+    outSteerX = targetX;
+    outSteerY = targetY;
+    outDir = ComputeDirection(g_playerX, g_playerY, targetX, targetY);
+
+    if (!g_playerPosValid || !g_fn_position_meeting || g_objIdx_wall < 0)
+        return false;
+
+    int startX = WorldToTileCoord(g_playerX);
+    int startY = WorldToTileCoord(g_playerY);
+    int goalX  = WorldToTileCoord(targetX);
+    int goalY  = WorldToTileCoord(targetY);
+
+    if (startX < 0 || startX >= NAV_GRID_MAX || startY < 0 || startY >= NAV_GRID_MAX ||
+        goalX  < 0 || goalX  >= NAV_GRID_MAX || goalY  < 0 || goalY  >= NAV_GRID_MAX)
+        return false;
+
+    double playerInstId = (g_objIdx_player >= 0) ? GetInstanceId(self, other, g_objIdx_player) : -1;
+    auto walkFn = [&](int cx, int cy) -> bool {
+        if (cx == startX && cy == startY) return true;
+        return NavIsTileWalkable(self, other, cx, cy, playerInstId);
+    };
+
+    std::vector<PathTile> path = FindPathAStar(startX, startY, goalX, goalY, NAV_GRID_MAX, NAV_GRID_MAX, walkFn);
+    if (path.size() < 2)
+        return false;
+
+    int wpIdx = ExtractNextWaypointIndex(path, walkFn);
+    PathTile wp = path[wpIdx];
+
+    if (wpIdx == (int)path.size() - 1 && wp.x == goalX && wp.y == goalY) {
+        outSteerX = targetX;
+        outSteerY = targetY;
+    } else {
+        outSteerX = wp.x * (double)g_cellSize;
+        outSteerY = wp.y * (double)g_cellSize;
+    }
+
+    const char* wpDir = ComputeDirection(g_playerX, g_playerY, outSteerX, outSteerY);
+    if (strcmp(wpDir, "here") == 0) {
+        // Player is right on the waypoint center; use immediate next tile step
+        double nextX = path[1].x * (double)g_cellSize;
+        double nextY = path[1].y * (double)g_cellSize;
+        wpDir = ComputeDirection(g_playerX, g_playerY, nextX, nextY);
+    }
+    outDir = wpDir;
+    return true;
+}
+
+// ============================================================
+// POI object index resolution (called during PROBE_EXPLORE)
+// ============================================================
+
+// Clean an object name: strip "obj_" and optionally "npc_", capitalize, underscores to spaces
+static void CleanObjName(const char* src, char* dst, int dstSize) {
+    if (strncmp(src, "obj_", 4) == 0) src += 4;
+    if (strncmp(src, "npc_", 4) == 0) src += 4;
+    int j = 0;
+    bool capNext = true;
+    for (int k = 0; src[k] && j < dstSize - 1; k++) {
+        if (src[k] == '_') {
+            dst[j++] = ' ';
+            capNext = true;
+        } else if (capNext) {
+            dst[j++] = (src[k] >= 'a' && src[k] <= 'z') ? src[k] - 32 : src[k];
+            capNext = false;
+        } else {
+            dst[j++] = src[k];
+        }
+    }
+    dst[j] = '\0';
+}
+
+// Human-readable display name for portal/exit object types.
+static void FormatPortalObjName(const char* objName, char* dst, int dstSize) {
+    if (!objName || !dst || dstSize < 2) { if (dst && dstSize > 0) dst[0] = '\0'; return; }
+    if (strcmp(objName, "obj_returnportal") == 0)      { strncpy(dst, "Return Portal", dstSize - 1); dst[dstSize - 1] = '\0'; return; }
+    if (strcmp(objName, "obj_roomchanger") == 0)       { strncpy(dst, "Realm Exit", dstSize - 1); dst[dstSize - 1] = '\0'; return; }
+    if (strcmp(objName, "obj_castleroomchanger") == 0) { strncpy(dst, "Castle Exit", dstSize - 1); dst[dstSize - 1] = '\0'; return; }
+    if (strcmp(objName, "obj_warpgate") == 0)          { strncpy(dst, "Warp Gate", dstSize - 1); dst[dstSize - 1] = '\0'; return; }
+    if (strcmp(objName, "obj_gateofgods") == 0)        { strncpy(dst, "Gate of the Gods", dstSize - 1); dst[dstSize - 1] = '\0'; return; }
+    if (strcmp(objName, "obj_netherbossportal") == 0)  { strncpy(dst, "Nether Boss Portal", dstSize - 1); dst[dstSize - 1] = '\0'; return; }
+    if (strcmp(objName, "obj_falsegodportal") == 0)    { strncpy(dst, "False God Portal", dstSize - 1); dst[dstSize - 1] = '\0'; return; }
+    if (strcmp(objName, "obj_otherworldportal") == 0)  { strncpy(dst, "Otherworld Portal", dstSize - 1); dst[dstSize - 1] = '\0'; return; }
+    // Split "...portal" suffix cleanly (e.g. "obj_netherportal" -> "Nether Portal")
+    const char* p = strstr(objName, "portal");
+    if (p && p > objName + 4 && p[-1] != '_' && strcmp(p, "portal") == 0) {
+        char tmp[64];
+        size_t prefixLen = (size_t)(p - objName);
+        if (prefixLen < sizeof(tmp) - 8) {
+            memcpy(tmp, objName, prefixLen);
+            strcpy(tmp + prefixLen, "_portal");
+            CleanObjName(tmp, dst, dstSize);
+            return;
+        }
+    }
+    CleanObjName(objName, dst, dstSize);
+}
+
+static bool IsDynamicPortalObjName(const char* objName) {
+    if (!objName || strncmp(objName, "obj_", 4) != 0) return false;
+    if (strstr(objName, "portal") != NULL) return true;
+    size_t len = strlen(objName);
+    if (len > 5 && strcmp(objName + len - 5, "_warp") == 0) return true;
+    return false;
+}
+
+static void ResolvePOIObjIndex(const char* objName, int objIdx) {
+    // Check static (non-NPC) POI definitions
+    for (int i = 0; i < NUM_STATIC_POI_DEFS; i++) {
+        if (strcmp(objName, g_staticPoiDefs[i].objName) == 0) {
+            g_staticPoiDefs[i].objIndex = objIdx;
+            DebugLog("  POI object resolved: %s -> %d", objName, objIdx);
+            return;
+        }
+    }
+
+    // Dynamically discover any remaining realm/sub-room portal & warp objects
+    if (g_portalTypeCount < MAX_PORTAL_TYPES && IsDynamicPortalObjName(objName)) {
+        PortalObjEntry& entry = g_portalTypes[g_portalTypeCount];
+        entry.objIndex = objIdx;
+        FormatPortalObjName(objName, entry.cleanName, sizeof(entry.cleanName));
+        g_portalTypeCount++;
+        DebugLog("  Portal type discovered: %s -> %d (\"%s\")", objName, objIdx, entry.cleanName);
+        return;
+    }
+
+    // Dynamically discover NPC-like objects by prefix
+    if (g_npcTypeCount < MAX_NPC_TYPES) {
+        bool isNPC = false;
+        bool isDeco = false;
+        const char* overrideName = NULL; // custom clean name for story NPCs
+
+        // Match obj_npc_* (specific NPC types like obj_npc_breeding)
+        if (strncmp(objName, "obj_npc_", 8) == 0) {
+            isNPC = true;
+        }
+        // Match obj_npc exactly (parent type — catches generic castle NPCs)
+        else if (strcmp(objName, "obj_npc") == 0) {
+            isNPC = true;
+            isDeco = true; // filter by .text to skip empty instances
+        }
+        // Match obj_genericnpc
+        else if (strcmp(objName, "obj_genericnpc") == 0) {
+            isNPC = true;
+        }
+        // Match obj_decoration (will filter by .text during scan)
+        else if (strcmp(objName, "obj_decoration") == 0) {
+            isNPC = true;
+            isDeco = true;
+        }
+        // Story NPCs with their own object types
+        else if (strcmp(objName, "obj_everett") == 0)  { isNPC = true; overrideName = "Everett"; }
+        else if (strcmp(objName, "obj_hebron") == 0)    { isNPC = true; overrideName = "Hebron"; }
+        else if (strcmp(objName, "obj_caliban") == 0)   { isNPC = true; overrideName = "Caliban"; }
+        else if (strcmp(objName, "obj_damaos") == 0)    { isNPC = true; overrideName = "Damaos"; }
+
+        if (isNPC) {
+            NPCObjEntry& entry = g_npcTypes[g_npcTypeCount];
+            entry.objIndex = objIdx;
+            entry.isDecoration = isDeco;
+            if (overrideName) {
+                strncpy(entry.cleanName, overrideName, sizeof(entry.cleanName) - 1);
+                entry.cleanName[sizeof(entry.cleanName) - 1] = '\0';
+            } else {
+                CleanObjName(objName, entry.cleanName, sizeof(entry.cleanName));
+            }
+            g_npcTypeCount++;
+            DebugLog("  NPC type discovered: %s -> %d (\"%s\")", objName, objIdx, entry.cleanName);
+        }
+    }
+}
+
+// ============================================================
+// Direction and distance calculation
+// ============================================================
+
+static const char* ComputeDirection(double fromX, double fromY, double toX, double toY) {
+    double dx = toX - fromX;
+    double dy = toY - fromY;  // GM: positive Y is down, so positive dy = south
+    if (fabs(dx) < 1.0 && fabs(dy) < 1.0) return "here";
+
+    double angle = atan2(-dy, dx) * 180.0 / 3.14159265358979;  // negate dy for compass
+    if (angle < 0) angle += 360.0;
+
+    if (angle >= 337.5 || angle < 22.5)   return "east";
+    if (angle >= 22.5  && angle < 67.5)   return "northeast";
+    if (angle >= 67.5  && angle < 112.5)  return "north";
+    if (angle >= 112.5 && angle < 157.5)  return "northwest";
+    if (angle >= 157.5 && angle < 202.5)  return "west";
+    if (angle >= 202.5 && angle < 247.5)  return "southwest";
+    if (angle >= 247.5 && angle < 292.5)  return "south";
+    return "southeast";
+}
+
+static int ComputeDistanceTiles(double fromX, double fromY, double toX, double toY) {
+    double dx = toX - fromX;
+    double dy = toY - fromY;
+    double dist = sqrt(dx * dx + dy * dy);
+    return (int)(dist / g_cellSize + 0.5);
+}
+
+// ============================================================
+// Helper: add a single instance as POI
+// ============================================================
+
+static void AddPOI(CInstance* self, CInstance* other, double instId, int objIdx,
+                   POICategory cat, const char* fallbackName) {
+    if (g_poiCount >= MAX_POIS) return;
+
+    // Deduplicate by instanceId (prevents parent/child overlap)
+    for (int i = 0; i < g_poiCount; i++) {
+        if (g_pois[i].instanceId == instId) return;
+    }
+
+    double px = ReadInstanceReal(self, other, instId, "x", 0);
+    double py = ReadInstanceReal(self, other, instId, "y", 0);
+    if (px == 0 && py == 0) return;
+
+    // Try instance variables for name
+    const char* nameStr = ReadInstanceString(self, other, instId, "name");
+
+    // If name is generic "NPC", try decoration CSV lookup via .did
+    // Then map to character name if this is a known NPC
+    static char npcNameBuf[80];
+    if (nameStr && strcmp(nameStr, "NPC") == 0) {
+        double did = ReadInstanceReal(self, other, instId, "did", 0);
+        if (did > 0) {
+            const char* decName = GetDecorationName((int)did);
+            if (decName) {
+                const char* charName = MapDecorationToNPCName(decName);
+                if (charName) {
+                    strncpy(npcNameBuf, charName, sizeof(npcNameBuf) - 1);
+                    npcNameBuf[sizeof(npcNameBuf) - 1] = '\0';
+                    nameStr = npcNameBuf;
+                } else {
+                    nameStr = decName;
+                }
+            }
+        }
+    }
+
+    if (!nameStr || !nameStr[0]) {
+        // No .name — try .text
+        nameStr = ReadInstanceString(self, other, instId, "text");
+    }
+    if (!nameStr || !nameStr[0]) {
+        // No instance name at all — use fallback (clean object type name like "Breeding")
+        nameStr = fallbackName;
+    }
+
+    POIEntry& poi = g_pois[g_poiCount];
+    poi.instanceId = instId;
+    poi.objectIndex = objIdx;
+    poi.x = px;
+    poi.y = py;
+    poi.category = cat;
+
+    strncpy(poi.name, nameStr, sizeof(poi.name) - 1);
+    poi.name[sizeof(poi.name) - 1] = '\0';
+
+    g_poiCount++;
+}
+
+// ============================================================
+// POI scanning — enumerates instances of all POI object types
+// ============================================================
+
+static void ScanPOIs(CInstance* self, CInstance* other) {
+    g_poiCount = 0;
+    // NOTE: do NOT reset g_activePOI here — ScanPOIs runs on a background timer
+    // (ambient audio + freshness), and wiping the selection each second would
+    // break the backslash "re-announce active POI" readout. Selection is reset
+    // only on room change (ResetPOIs) and on filter change (CycleCategory).
+
+    // 1. Scan dynamically discovered NPC types (each has its own clean name)
+    for (int n = 0; n < g_npcTypeCount && g_poiCount < MAX_POIS; n++) {
+        NPCObjEntry& npcType = g_npcTypes[n];
+
+        RValue argObj;
+        MakeRealRValue(&argObj, (double)npcType.objIndex);
+        RValue r;
+        memset(&r, 0, sizeof(r));
+        g_fn_instance_number(r, self, other, 1, &argObj);
+        int count = (int)RValueToDouble(r);
+        if (count <= 0) continue;
+
+        for (int i = 0; i < count && g_poiCount < MAX_POIS; i++) {
+            RValue findArgs[2];
+            MakeRealRValue(&findArgs[0], (double)npcType.objIndex);
+            MakeRealRValue(&findArgs[1], (double)i);
+            RValue instR;
+            memset(&instR, 0, sizeof(instR));
+            g_fn_instance_find(instR, self, other, 2, findArgs);
+            double instId = RValueToDouble(instR);
+            if (instId <= 0) continue;
+
+            // For obj_decoration/obj_npc: only include if it has a .text variable with content
+            if (npcType.isDecoration) {
+                const char* decText = ReadInstanceString(self, other, instId, "text");
+                if (!decText || !decText[0]) continue;
+            }
+
+            AddPOI(self, other, instId, npcType.objIndex, CAT_NPC, npcType.cleanName);
+        }
+    }
+
+    // 2. Scan static POI definitions (all 294 interactive realm objects from realm_objects.h)
+    for (int d = 0; d < NUM_STATIC_POI_DEFS && g_poiCount < MAX_POIS; d++) {
+        if (g_staticPoiDefs[d].objIndex < 0) continue;
+
+        int objIdx = g_staticPoiDefs[d].objIndex;
+        POICategory cat = g_staticPoiDefs[d].category;
+
+        RValue argObj;
+        MakeRealRValue(&argObj, (double)objIdx);
+        RValue r;
+        memset(&r, 0, sizeof(r));
+        g_fn_instance_number(r, self, other, 1, &argObj);
+        int count = (int)RValueToDouble(r);
+        if (count <= 0) continue;
+
+        const char* dispName = g_staticPoiDefs[d].displayName;
+        char cleanName[48];
+        if (dispName && dispName[0]) {
+            strncpy(cleanName, dispName, sizeof(cleanName) - 1);
+            cleanName[sizeof(cleanName) - 1] = '\0';
+        } else if (cat == CAT_PORTAL) {
+            FormatPortalObjName(g_staticPoiDefs[d].objName, cleanName, sizeof(cleanName));
+        } else {
+            CleanObjName(g_staticPoiDefs[d].objName, cleanName, sizeof(cleanName));
+        }
+
+        for (int i = 0; i < count && g_poiCount < MAX_POIS; i++) {
+            RValue findArgs[2];
+            MakeRealRValue(&findArgs[0], (double)objIdx);
+            MakeRealRValue(&findArgs[1], (double)i);
+            RValue instR;
+            memset(&instR, 0, sizeof(instR));
+            g_fn_instance_find(instR, self, other, 2, findArgs);
+            double instId = RValueToDouble(instR);
+            if (instId <= 0) continue;
+
+            // Skip already-used / already-looted / fading one-shot objects (including spent sub-room portals
+            // like obj_autumn_cove, obj_venedon_sewer, obj_netherportal; reusable obj_roomchanger never sets .used).
+            if (InstanceVarExists(self, other, instId, "used") &&
+                ReadInstanceReal(self, other, instId, "used", 0) > 0) continue;
+            if (InstanceVarExists(self, other, instId, "fade") &&
+                ReadInstanceReal(self, other, instId, "fade", 0) > 0) continue;
+            if (cat != CAT_PORTAL && cat != CAT_SHRINE &&
+                InstanceVarExists(self, other, instId, "checked") &&
+                ReadInstanceReal(self, other, instId, "checked", 0) > 0) continue;
+
+            AddPOI(self, other, instId, objIdx, cat, cleanName);
+        }
+    }
+
+    // 3. Scan dynamically discovered portal/warp types
+    for (int p = 0; p < g_portalTypeCount && g_poiCount < MAX_POIS; p++) {
+        PortalObjEntry& pt = g_portalTypes[p];
+
+        RValue argObj;
+        MakeRealRValue(&argObj, (double)pt.objIndex);
+        RValue r;
+        memset(&r, 0, sizeof(r));
+        g_fn_instance_number(r, self, other, 1, &argObj);
+        int count = (int)RValueToDouble(r);
+        if (count <= 0) continue;
+
+        for (int i = 0; i < count && g_poiCount < MAX_POIS; i++) {
+            RValue findArgs[2];
+            MakeRealRValue(&findArgs[0], (double)pt.objIndex);
+            MakeRealRValue(&findArgs[1], (double)i);
+            RValue instR;
+            memset(&instR, 0, sizeof(instR));
+            g_fn_instance_find(instR, self, other, 2, findArgs);
+            double instId = RValueToDouble(instR);
+            if (instId <= 0) continue;
+
+            // Skip spent / fading one-shot portals
+            if (InstanceVarExists(self, other, instId, "used") &&
+                ReadInstanceReal(self, other, instId, "used", 0) > 0) continue;
+            if (InstanceVarExists(self, other, instId, "fade") &&
+                ReadInstanceReal(self, other, instId, "fade", 0) > 0) continue;
+
+            AddPOI(self, other, instId, pt.objIndex, CAT_PORTAL, pt.cleanName);
+        }
+    }
+
+    g_poisScanned = true;
+    DebugLog("POI scan complete: %d POIs found", g_poiCount);
+    for (int c = 0; c < CAT_COUNT; c++) {
+        int catCount = 0;
+        for (int p = 0; p < g_poiCount; p++) {
+            if (g_pois[p].category == c) catCount++;
+        }
+        if (catCount > 0) {
+            DebugLog("  %s: %d", g_categoryNames[c], catCount);
+        }
+    }
+    // Log individual NPC names for debugging
+    for (int p = 0; p < g_poiCount; p++) {
+        if (g_pois[p].category == CAT_NPC) {
+            DebugLog("  NPC: \"%s\" at (%.0f, %.0f)", g_pois[p].name, g_pois[p].x, g_pois[p].y);
+        }
+    }
+}
+
+// ============================================================
+// POI cycling — called when [ or ] is pressed
+// ============================================================
+
+static int GetCategoryPOI(POICategory cat, int nth) {
+    int count = 0;
+    for (int i = 0; i < g_poiCount; i++) {
+        if (g_pois[i].category == cat) {
+            if (count == nth) return i;
+            count++;
+        }
+    }
+    return -1;
+}
+
+static int GetCategoryCount(POICategory cat) {
+    int count = 0;
+    for (int i = 0; i < g_poiCount; i++) {
+        if (g_pois[i].category == cat) count++;
+    }
+    return count;
+}
+
+// Remove dead POIs (looted chests, broken breakables) — keeps shrines and portals
+static void PrunDeadPOIs(CInstance* self, CInstance* other) {
+    if (!g_fn_instance_exists) return;
+
+    int writeIdx = 0;
+    for (int i = 0; i < g_poiCount; i++) {
+        // Always keep shrines and portals (reusable)
+        if (g_pois[i].category == CAT_SHRINE || g_pois[i].category == CAT_PORTAL) {
+            if (writeIdx != i) g_pois[writeIdx] = g_pois[i];
+            writeIdx++;
+            continue;
+        }
+
+        // For chests, breakables, NPCs: check if instance still exists
+        RValue existArg;
+        MakeRealRValue(&existArg, g_pois[i].instanceId);
+        RValue existR;
+        memset(&existR, 0, sizeof(existR));
+        g_fn_instance_exists(existR, self, other, 1, &existArg);
+        if (RValueToDouble(existR) > 0) {
+            if (writeIdx != i) g_pois[writeIdx] = g_pois[i];
+            writeIdx++;
+        } else {
+            DebugLog("POI pruned (dead): %s (instId=%.0f)", g_pois[i].name, g_pois[i].instanceId);
+        }
+    }
+
+    if (writeIdx < g_poiCount) {
+        DebugLog("Pruned %d dead POIs (%d -> %d)", g_poiCount - writeIdx, g_poiCount, writeIdx);
+        g_poiCount = writeIdx;
+        // Reset active POI if it was removed
+        if (g_activePOI >= g_poiCount) g_activePOI = -1;
+    }
+}
+
+// ------------------------------------------------------------
+// Unified list + straight-line guidance
+// ------------------------------------------------------------
+
+// Filter ring for Ctrl+[ ]: All, then categories in a useful order (Exits first).
+static const int g_filterOrder[] = { -1, CAT_PORTAL, CAT_NPC, CAT_CHEST, CAT_SHRINE, CAT_OBJECT, CAT_BREAKABLE };
+#define NUM_FILTERS 7
+
+static const char* FilterName(int filter) {
+    if (filter < 0) return "All";
+    return g_categoryNames[filter];
+}
+
+// Squared distance from player to a POI (skip sqrt for sorting).
+static double PoiDistSq(const POIEntry& p) {
+    double dx = p.x - g_playerX;
+    double dy = p.y - g_playerY;
+    return dx * dx + dy * dy;
+}
+
+// Rebuild g_navList: POIs passing g_navFilter, sorted nearest-first.
+static void BuildNavList() {
+    g_navListCount = 0;
+    for (int i = 0; i < g_poiCount; i++) {
+        if (g_navFilter >= 0 && g_pois[i].category != g_navFilter) continue;
+        if (g_navListCount < MAX_POIS) g_navList[g_navListCount++] = i;
+    }
+    // Insertion sort by distance (N is small — at most MAX_POIS).
+    for (int a = 1; a < g_navListCount; a++) {
+        int key = g_navList[a];
+        double kd = PoiDistSq(g_pois[key]);
+        int b = a - 1;
+        while (b >= 0 && PoiDistSq(g_pois[g_navList[b]]) > kd) {
+            g_navList[b + 1] = g_navList[b];
+            b--;
+        }
+        g_navList[b + 1] = key;
+    }
+}
+
+// Begin guiding (wall-avoiding speech + 2D audio beacon) toward a world position.
+// Returns the initial recommended movement direction (may differ from straight-line when walls intervene).
+static const char* StartGuide(CInstance* self, CInstance* other, double targetX, double targetY, const char* name) {
+    SetBeaconTarget(targetX, targetY, name);  // audio beacon on
+    g_guideActive = true;
+    if (g_playerPosValid) {
+        double steerX = targetX, steerY = targetY;
+        const char* d0 = ComputeDirection(g_playerX, g_playerY, targetX, targetY);
+        bool usedPath = ComputeNavWaypoint(self, other, targetX, targetY, steerX, steerY, d0);
+        SetBeaconSteerPoint(steerX, steerY);
+        strncpy(g_guideLastDir, d0, sizeof(g_guideLastDir) - 1);
+        g_guideLastDir[sizeof(g_guideLastDir) - 1] = '\0';
+        g_guideLastTileX = WorldToTileCoord(g_playerX);
+        g_guideLastTileY = WorldToTileCoord(g_playerY);
+        DebugLog("Guide start -> %s target=(%.0f,%.0f) steer=(%.0f,%.0f) dir=%s astar=%d",
+            name ? name : "", targetX, targetY, steerX, steerY, d0, usedPath ? 1 : 0);
+        return g_guideLastDir;
+    } else {
+        g_guideLastDir[0] = '\0';
+        g_guideLastTileX = -999;
+        g_guideLastTileY = -999;
+        return "";
+    }
+}
+
+static char g_guidePendingDir[16] = "";
+static int  g_guideLastSpeakFrame = -999;
+
+static void StopGuide() {
+    g_guideActive = false;
+    g_guideLastTileX = -999;
+    g_guideLastTileY = -999;
+    g_guidePendingDir[0] = '\0';
+    g_guideLastSpeakFrame = -999;
+    StopBeacon();
+}
+
+// Called on player movement: recomputes the wall-avoiding A* waypoint whenever the player
+// enters a new tile, updates the audio beacon's steering point, and speaks "Go <dir>" when
+// the recommended movement direction changes. Arrival is announced by UpdateBeacon.
+static void UpdateGuide(CInstance* self, CInstance* other) {
+    if (!g_guideActive || !g_playerPosValid) return;
+    double distTiles = sqrt((g_beaconTargetX - g_playerX) * (g_beaconTargetX - g_playerX) +
+                            (g_beaconTargetY - g_playerY) * (g_beaconTargetY - g_playerY)) / g_cellSize;
+    if (distTiles <= (g_beaconStandPoint ? 0.5 : 1.15)) { g_guideActive = false; return; }  // beacon owns arrival
+
+    int curTX = WorldToTileCoord(g_playerX);
+    int curTY = WorldToTileCoord(g_playerY);
+    if (curTX == g_guideLastTileX && curTY == g_guideLastTileY) return;
+    g_guideLastTileX = curTX;
+    g_guideLastTileY = curTY;
+
+    double steerX = g_beaconTargetX, steerY = g_beaconTargetY;
+    const char* dir = ComputeDirection(g_playerX, g_playerY, g_beaconTargetX, g_beaconTargetY);
+    ComputeNavWaypoint(self, other, g_beaconTargetX, g_beaconTargetY, steerX, steerY, dir);
+    SetBeaconSteerPoint(steerX, steerY);
+
+    if (dir && dir[0] && strcmp(dir, "here") != 0 && strcmp(dir, g_guideLastDir) != 0) {
+        // Suppress diagonal boundary flip-flops (e.g. west <-> northwest every tile):
+        // 45-degree adjacent shifts (stepDist == 1) must persist for 2 consecutive tiles AND respect
+        // a 60-frame (~1s) cooldown, while sharp turns (>= 90 deg around walls) speak immediately.
+        int stepDist = CompassDirStepDistance(g_guideLastDir, dir);
+        if (stepDist == 1) {
+            if (strcmp(dir, g_guidePendingDir) != 0 || (g_frameCount - g_guideLastSpeakFrame) < 60) {
+                strncpy(g_guidePendingDir, dir, sizeof(g_guidePendingDir) - 1);
+                g_guidePendingDir[sizeof(g_guidePendingDir) - 1] = '\0';
+                return;
+            }
+        }
+        g_guidePendingDir[0] = '\0';
+        g_guideLastSpeakFrame = g_frameCount;
+        static char gbuf[64];
+        snprintf(gbuf, sizeof(gbuf), "Go %s", dir);
+        SpeakText(gbuf, false);  // non-interrupting
+        strncpy(g_guideLastDir, dir, sizeof(g_guideLastDir) - 1);
+        g_guideLastDir[sizeof(g_guideLastDir) - 1] = '\0';
+        DebugLog("Guide turn -> %s steer=(%.0f,%.0f) player=(%.0f,%.0f)",
+            dir, steerX, steerY, g_playerX, g_playerY);
+    } else if (dir && strcmp(dir, g_guideLastDir) == 0) {
+        g_guidePendingDir[0] = '\0';
+    }
+}
+
+// A learned standing spot for an NPC POI, if one is saved AND plausible. Spots further than
+// NPC_STAND_MAX_TILES from the NPC were learned from dialog that played elsewhere (story scenes,
+// quest messages) and are ignored, so polluted entries in older files no longer misguide.
+#define NPC_STAND_MAX_TILES 8.0
+static bool ResolveNPCStandPoint(const POIEntry& poi, double& tx, double& ty, int* outFace) {
+    if (poi.category != CAT_NPC) return false;
+    double lx, ly; int face = -1;
+    if (!GetInteractPoint(poi.name, lx, ly, &face)) return false;
+    double d = sqrt((lx - poi.x) * (lx - poi.x) + (ly - poi.y) * (ly - poi.y)) / g_cellSize;
+    if (d > NPC_STAND_MAX_TILES) return false;
+    tx = lx; ty = ly;
+    if (outFace) *outFace = face;
+    return true;
+}
+
+// Learn where the player stands when an NPC's dialog opens. Only accepted when the player is near
+// a matching NPC POI (same name rules as GetInteractPoint), so remote story dialog can't pollute it.
+static void LearnInteractPointNear(const char* npcName, double px, double py, int face) {
+    if (!npcName || !npcName[0]) return;
+    for (int i = 0; i < g_poiCount; i++) {
+        const POIEntry& p = g_pois[i];
+        if (p.category != CAT_NPC) continue;
+        const char* comma = strstr(p.name, ", ");
+        bool match = (_stricmp(p.name, npcName) == 0) ||
+                     (comma && _stricmp(comma + 2, npcName) == 0) ||
+                     (comma && strlen(npcName) == (size_t)(comma - p.name) &&
+                      _strnicmp(p.name, npcName, comma - p.name) == 0);
+        if (!match) continue;
+        double d = sqrt((px - p.x) * (px - p.x) + (py - p.y) * (py - p.y)) / g_cellSize;
+        if (d <= NPC_STAND_MAX_TILES) { LearnInteractPoint(npcName, px, py, face); return; }
+        DebugLog("[NPC-IP] Ignored %s at (%.0f, %.0f): %.1f tiles from the NPC", npcName, px, py, d);
+        return;
+    }
+    // No POI with this name in the room (e.g. scan not ready): don't guess.
+}
+
+// Aim the guide at a specific POI (shared by [ ] browsing and "nearest exit").
+static const char* TargetPOI(CInstance* self, CInstance* other, int poiIdx) {
+    if (poiIdx < 0 || poiIdx >= g_poiCount) return "";
+    g_activePOI = poiIdx;
+    POIEntry& poi = g_pois[poiIdx];
+    double targetX = poi.x, targetY = poi.y;
+    int face = -1;
+    bool stand = ResolveNPCStandPoint(poi, targetX, targetY, &face);
+    const char* d = StartGuide(self, other, targetX, targetY, poi.name);
+    if (stand) {
+        g_beaconStandPoint = true;
+        g_beaconStandFace  = face;
+        g_beaconNpcX = poi.x;
+        g_beaconNpcY = poi.y;
+    }
+    return d;
+}
+
+// [ ] — browse the unified distance-sorted list. Re-scans live every press so
+// the list is never stale; each landing arms wall-avoiding speech + audio guidance.
+static void CyclePOI(CInstance* self, CInstance* other, int direction) {
+    ClearNavTileCache(); // reflect any newly broken breakables / used props
+    ScanPOIs(self, other);
+    PrunDeadPOIs(self, other);
+    BuildNavList();
+
+    if (g_navListCount == 0) {
+        static char emptyBuf[64];
+        snprintf(emptyBuf, sizeof(emptyBuf), "No %s found", FilterName(g_navFilter));
+        SpeakText(emptyBuf);
+        g_navSel = -1;
+        g_activePOI = -1;
+        return;
+    }
+
+    if (g_navSel < 0) {
+        g_navSel = (direction > 0) ? 0 : g_navListCount - 1;
+    } else {
+        g_navSel += direction;
+        if (g_navSel >= g_navListCount) g_navSel = 0;
+        if (g_navSel < 0) g_navSel = g_navListCount - 1;
+    }
+
+    int poiIdx = g_navList[g_navSel];
+    POIEntry& poi = g_pois[poiIdx];
+
+    double tx = poi.x, ty = poi.y;
+    ResolveNPCStandPoint(poi, tx, ty, NULL);
+    const char* dir = ComputeDirection(g_playerX, g_playerY, tx, ty);
+    int distTiles = ComputeDistanceTiles(g_playerX, g_playerY, tx, ty);
+    const char* pathDir = TargetPOI(self, other, poiIdx);
+
+    char routeHint[48] = "";
+    if (pathDir && pathDir[0] && strcmp(pathDir, "here") != 0 && strcmp(pathDir, dir) != 0) {
+        snprintf(routeHint, sizeof(routeHint), ". Go %s", pathDir);
+    }
+
+    static char poiBuf[300];
+    const char* tileWord = (distTiles == 1) ? "tile" : "tiles";
+    if (g_navFilter < 0) {
+        // "All" view: include the category so the player knows what each entry is.
+        snprintf(poiBuf, sizeof(poiBuf), "%s, %s, %s, %d %s, %d of %d%s",
+            poi.name, g_categoryNames[poi.category], dir, distTiles, tileWord, g_navSel + 1, g_navListCount, routeHint);
+    } else {
+        snprintf(poiBuf, sizeof(poiBuf), "%s, %s, %d %s, %d of %d%s",
+            poi.name, dir, distTiles, tileWord, g_navSel + 1, g_navListCount, routeHint);
+    }
+    SpeakText(poiBuf);
+    DebugLog("Nav select [%d/%d]: %s (%.0f,%.0f) = %s %d tiles (path=%s)",
+        g_navSel + 1, g_navListCount, poi.name, tx, ty, dir, distTiles, pathDir ? pathDir : "");
+}
+
+// Ctrl+[ ] — change the category filter (All, Exits, NPCs, Chests, ...).
+static void CycleCategory(int direction) {
+    int pos = 0;
+    for (int i = 0; i < NUM_FILTERS; i++) {
+        if (g_filterOrder[i] == g_navFilter) { pos = i; break; }
+    }
+    pos += direction;
+    if (pos >= NUM_FILTERS) pos = 0;
+    if (pos < 0) pos = NUM_FILTERS - 1;
+    g_navFilter = g_filterOrder[pos];
+
+    int count = 0;
+    for (int i = 0; i < g_poiCount; i++) {
+        if (g_navFilter < 0 || g_pois[i].category == g_navFilter) count++;
+    }
+
+    static char catBuf[128];
+    snprintf(catBuf, sizeof(catBuf), "%s, %d found", FilterName(g_navFilter), count);
+    SpeakText(catBuf);
+    DebugLog("Filter -> %s (%d POIs)", FilterName(g_navFilter), count);
+
+    g_navSel = -1;       // next [ or ] starts from the nearest under the new filter
+    g_activePOI = -1;
+    StopGuide();
+}
+
+// - key — guide to the nearest exit/portal (dungeon progression). Re-scans live.
+static void GuideToNearestExit(CInstance* self, CInstance* other) {
+    if (!g_playerPosValid) { SpeakText("Player position unknown"); return; }
+    ScanPOIs(self, other);
+    PrunDeadPOIs(self, other);
+
+    int best = -1;
+    double bestDsq = 1e18;
+    for (int i = 0; i < g_poiCount; i++) {
+        if (g_pois[i].category != CAT_PORTAL) continue;
+        double dsq = PoiDistSq(g_pois[i]);
+        if (dsq < bestDsq) { bestDsq = dsq; best = i; }
+    }
+
+    if (best < 0) { SpeakText("No exits found nearby"); return; }
+
+    POIEntry& poi = g_pois[best];
+    const char* dir = ComputeDirection(g_playerX, g_playerY, poi.x, poi.y);
+    int distTiles = ComputeDistanceTiles(g_playerX, g_playerY, poi.x, poi.y);
+
+    // Sync the browse cursor so [ ] continues from this exit.
+    g_navFilter = CAT_PORTAL;
+    BuildNavList();
+    g_navSel = 0;
+    for (int i = 0; i < g_navListCount; i++) if (g_navList[i] == best) { g_navSel = i; break; }
+
+    const char* pathDir = TargetPOI(self, other, best);
+    const char* stepDir = (pathDir && pathDir[0] && strcmp(pathDir, "here") != 0) ? pathDir : dir;
+
+    static char exitBuf[256];
+    const char* tileWord = (distTiles == 1) ? "tile" : "tiles";
+    snprintf(exitBuf, sizeof(exitBuf), "Nearest exit: %s, %s, %d %s. Go %s",
+        poi.name, dir, distTiles, tileWord, stepDir);
+    SpeakText(exitBuf);
+    DebugLog("Nearest exit: %s (%.0f,%.0f) = %s %d tiles (path=%s)", poi.name, poi.x, poi.y, dir, distTiles, stepDir);
+}
+
+// ============================================================
+// Announce active POI info (backslash key)
+// ============================================================
+
+static void AnnouncePOIInfo(CInstance* self, CInstance* other) {
+    if (g_activePOI < 0 || g_activePOI >= g_poiCount) {
+        // No active POI — read player facing direction and position
+        if (g_playerPosValid) {
+            double instId = GetInstanceId(self, other, g_objIdx_player);
+            if (instId > 0) {
+                double dir = ReadInstanceReal(self, other, instId, "dir", -1);
+                const char* facingStr = "unknown";
+                // GM direction: 0=right(east), 90=up(north), 180=left(west), 270=down(south)
+                int dirInt = (int)dir;
+                if (dirInt == 0 || dirInt == 360) facingStr = "east";
+                else if (dirInt == 90)  facingStr = "north";
+                else if (dirInt == 180) facingStr = "west";
+                else if (dirInt == 270) facingStr = "south";
+                else if (dirInt > 0 && dirInt < 90)    facingStr = "northeast";
+                else if (dirInt > 90 && dirInt < 180)   facingStr = "northwest";
+                else if (dirInt > 180 && dirInt < 270)  facingStr = "southwest";
+                else if (dirInt > 270 && dirInt < 360)  facingStr = "southeast";
+
+                static char faceBuf[128];
+                snprintf(faceBuf, sizeof(faceBuf), "No active POI. Facing %s. Position %d, %d",
+                    facingStr, (int)(g_playerX / g_cellSize), (int)(g_playerY / g_cellSize));
+                SpeakText(faceBuf);
+                DebugLog("POI info: no active POI, facing %s (dir=%.0f), pos=(%.0f, %.0f)",
+                    facingStr, dir, g_playerX, g_playerY);
+            }
+        } else {
+            SpeakText("No active point of interest. Select one with bracket keys.");
+        }
+        return;
+    }
+
+    POIEntry& poi = g_pois[g_activePOI];
+    const char* dir = ComputeDirection(g_playerX, g_playerY, poi.x, poi.y);
+    int distTiles = ComputeDistanceTiles(g_playerX, g_playerY, poi.x, poi.y);
+
+    // Also read player facing direction
+    const char* facingStr = "";
+    double instId = GetInstanceId(self, other, g_objIdx_player);
+    if (instId > 0) {
+        double pdir = ReadInstanceReal(self, other, instId, "dir", -1);
+        int pdirInt = (int)pdir;
+        if (pdirInt == 0 || pdirInt == 360) facingStr = "Facing east. ";
+        else if (pdirInt == 90)  facingStr = "Facing north. ";
+        else if (pdirInt == 180) facingStr = "Facing west. ";
+        else if (pdirInt == 270) facingStr = "Facing south. ";
+        else if (pdirInt > 0 && pdirInt < 90)    facingStr = "Facing northeast. ";
+        else if (pdirInt > 90 && pdirInt < 180)   facingStr = "Facing northwest. ";
+        else if (pdirInt > 180 && pdirInt < 270)  facingStr = "Facing southwest. ";
+        else if (pdirInt > 270 && pdirInt < 360)  facingStr = "Facing southeast. ";
+    }
+
+    static char infoBuf[300];
+    if (distTiles <= 1) {
+        snprintf(infoBuf, sizeof(infoBuf), "%s is %s, adjacent. %sFace %s to interact",
+            poi.name, dir, facingStr, dir);
+    } else {
+        double sx = poi.x, sy = poi.y;
+        const char* pdir = dir;
+        ComputeNavWaypoint(self, other, g_beaconActive ? g_beaconTargetX : poi.x,
+                           g_beaconActive ? g_beaconTargetY : poi.y, sx, sy, pdir);
+        if (g_beaconActive) SetBeaconSteerPoint(sx, sy);
+        const char* tileWord = (distTiles == 1) ? "tile" : "tiles";
+        if (pdir && pdir[0] && strcmp(pdir, "here") != 0 && strcmp(pdir, dir) != 0) {
+            snprintf(infoBuf, sizeof(infoBuf), "%s: %s, %d %s. Go %s. %s",
+                poi.name, dir, distTiles, tileWord, pdir, facingStr);
+        } else {
+            snprintf(infoBuf, sizeof(infoBuf), "%s: %s, %d %s. %s",
+                poi.name, dir, distTiles, tileWord, facingStr);
+        }
+    }
+    SpeakText(infoBuf);
+    DebugLog("POI info: %s at (%.0f, %.0f), player at (%.0f, %.0f), %s %d tiles",
+        poi.name, poi.x, poi.y, g_playerX, g_playerY, dir, distTiles);
+}
+
+// ============================================================
+// Reset POIs (on room change)
+// ============================================================
+
+static void ResetPOIs() {
+    g_poiCount = 0;
+    g_activePOI = -1;
+    g_poisScanned = false;
+    for (int c = 0; c < CAT_COUNT; c++) g_categorySelIdx[c] = 0;
+    g_navListCount = 0;
+    g_navSel = -1;
+    g_guideActive = false;
+    g_guideLastDir[0] = '\0';
+    g_guidePendingDir[0] = '\0';
+    g_guideLastSpeakFrame = -999;
+    g_guideLastTileX = -999;
+    g_guideLastTileY = -999;
+    ClearNavTileCache();
+    StopBeacon();
+    DebugLog("POIs reset (room change)");
+}
