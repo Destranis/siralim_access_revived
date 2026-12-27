@@ -35,6 +35,7 @@
 #include "spec_data.h"
 #include "tutorial_data.h"
 #include "realm_format.h"
+#include "mod_config.h"
 #include "speech.h"
 #include "nav/manager.h"   // Graph A11y kernel + navigator (Phase 4 rearchitecture)
 
@@ -1078,6 +1079,8 @@ static void RegisterSpecChooserScreen(nav::ScreenManager& mgr);
 static void RegisterLanguageScreen(nav::ScreenManager& mgr);
 static void RegisterMenuScreen(nav::ScreenManager& mgr);
 static void RegisterListScreens(nav::ScreenManager& mgr);   // Phase 4: generic list-screen bridges
+static void RegisterModMenuScreen(nav::ScreenManager& mgr); // Layer 30: in-game Mod Settings (F2)
+static void RefreshModMenuTitle();
 
 static graph::AnnouncerConfig MakeLocalizedAnnouncerConfig() {
     graph::AnnouncerConfig cfg;
@@ -1106,6 +1109,7 @@ static nav::ScreenManager& GetScreenManager() {
         RegisterLanguageScreen(*g_screenMgr);      // Phase 4: language picker
         RegisterMenuScreen(*g_screenMgr);          // Phase 4: main / escape menu + Options submenus
         RegisterListScreens(*g_screenMgr);         // Phase 4: perks / spell-gem craft / bestiary
+        RegisterModMenuScreen(*g_screenMgr);       // Layer 30: in-game Mod Settings (F2)
     }
     return *g_screenMgr;
 }
@@ -1509,6 +1513,8 @@ static GM_BuiltinFunc g_fn_ds_list_find_index = NULL;  // exe + 0x78fa960
 static GM_BuiltinFunc g_fn_position_meeting = NULL;
 static GM_BuiltinFunc g_fn_instance_position = NULL;
 static GM_BuiltinFunc g_fn_place_free = NULL;
+static GM_BuiltinFunc g_fn_io_clear = NULL;
+static GM_BuiltinFunc g_fn_window_handle = NULL;
 
 // Compiled YYC script & context helpers (verified from obj_artifactbox_Draw_64 in SiralimUltimate.exe)
 typedef RValue* (__cdecl *YYGML_ScriptFn)(CInstance* self, CInstance* other, RValue& result, int argc, RValue** argv);
@@ -1525,6 +1531,8 @@ static YYGML_ScriptFn  g_fn_inv_NetherStoneStatString = NULL; // exe + 0x1d9b7e0
 static YYGML_ScriptFn  g_fn_scr_RawConditionName   = NULL; // exe + 0x66285d0
 static YYGML_ScriptFn  g_fn_scr_ConditionDesc      = NULL; // exe + 0x1fa33b0
 static YYGML_ScriptFn  g_fn_lcz                    = NULL; // exe + 0x1dc5060
+static YYGML_ScriptFn  g_fn_process_all_macros     = NULL; // exe + 0x6847c30
+static YYGML_ScriptFn  g_fn_process_complex_macros = NULL; // exe + 0x6848590
 static YYGML_ScriptFn  g_fn_scr_BiomeName          = NULL; // exe + 0x1f22140
 static YYGML_ScriptFn  g_fn_scr_BiomeGod           = NULL; // exe + 0x1f21450
 static YYGML_ScriptFn  g_fn_scr_RealmBoostName     = NULL; // exe + 0x6630710
@@ -7526,9 +7534,72 @@ static std::string CallLczRaw(const char* key) {
     return out;
 }
 
-// Resolve a bare game token (e.g. "GOD_LIFE", "SPECX_MONK", "CONDNAME_BUFF_ARCANE", "STAT_health")
-// to its localized display text via the game's lcz() dictionary. Cached per token; cache is cleared
-// whenever the game language changes. Only resolves on the game thread (GML is not thread-safe).
+// Safely invoke gml_Script_process_all_macros / process_complex_macros on the main thread
+// to expand GameMaker Scribble/localization macros ({CONDNAME_*}, {CONDDESC_*}, {ACTION_*},
+// {RACE_*}, {GOD_*}, {SPEC_*}, {SPECX_*}, {RELIC_*}, {CNAME_*}, {STAT_*}, {RES_*}, {CLASS_*},
+// {SPELL_*}, {TIMELINE}) in the currently active game language.
+static std::string CallProcessMacrosOnce(YYGML_ScriptFn fn, const char* text) {
+    if (!fn || !text || !text[0] || !g_fn_push_ctx || !g_fn_pop_ctx || !g_savedSelf || !g_savedOther)
+        return std::string();
+    RefString ref;
+    RValue arg;
+    MakeStringRValue(&arg, &ref, text);
+    RValue* argPtr = &arg;
+    RValue res;
+    memset(&res, 0, sizeof(res));
+    g_fn_push_ctx(g_savedSelf);
+    RValue* ret = nullptr;
+    bool threw = false;
+    try {
+        ret = fn(g_savedSelf, g_savedOther, res, 1, &argPtr);
+    } catch (...) {
+        threw = true;
+    }
+    g_fn_pop_ctx(1);
+    if (threw) {
+        DebugLog("CallProcessMacrosOnce: macro script threw for '%s'", text);
+        return std::string();
+    }
+    const RValue& src = ret ? *ret : res;
+    std::string out;
+    if ((src.kind & 0x1F) == KIND_STRING) {
+        const char* s = RValueToString(src);
+        if (s && s[0]) out = s;
+    }
+    int k = res.kind & 0x1F;
+    if (g_fn_free_rvalue && res.ptr != (void*)&ref && (k == KIND_STRING || k == KIND_ARRAY || k == 6)) {
+        g_fn_free_rvalue(&res);
+    }
+    return out;
+}
+
+static std::string CallProcessMacrosRaw(const char* input) {
+    if (!input || !input[0]) return std::string();
+    YYGML_ScriptFn fn = NULL;
+    if (g_fn_process_all_macros && GlobalExists("macro_replacements")) {
+        fn = g_fn_process_all_macros;
+    } else if (g_fn_process_complex_macros) {
+        fn = g_fn_process_complex_macros;
+    }
+    if (!fn) return std::string();
+
+    std::string cur(input);
+    // Run up to 2 passes so macros like {CONDDESC_DEBUFF_CURSED} that expand into text
+    // containing nested {CONDNAME_*} / {STAT_*} macros are fully resolved too.
+    for (int pass = 0; pass < 2; ++pass) {
+        std::string next = CallProcessMacrosOnce(fn, cur.c_str());
+        if (next.empty() || next == cur) break;
+        cur = next;
+        if (cur.find('{') == std::string::npos) break;
+    }
+    if (cur == input || cur == "undefined" || cur == "0") return std::string();
+    if (cur.rfind("ERROR_LANG_", 0) == 0) return std::string();
+    return cur;
+}
+
+// Resolve a bare game token (e.g. "GOD_LIFE", "SPECX_MONK", "CONDNAME_DEBUFF_CURSED", "STAT_health")
+// to its localized display text via the game's lcz() dictionary and process_all_macros() pipeline.
+// Cached per token; cache is cleared whenever the game language changes. Main game thread only.
 static DWORD g_gameThreadId = 0;
 static std::unordered_map<std::string, std::string> g_gameTokenCache;
 static std::mutex g_gameTokenCacheMx;
@@ -7539,27 +7610,40 @@ static void ClearGameTokenCache() {
 }
 
 static bool ResolveGameTokenCached(const char* tok, size_t len, std::string& out) {
-    if (!tok || len == 0 || len > 46) return false;
-    for (size_t i = 0; i < len; ++i) {
-        char c = tok[i];
-        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'))
-            return false;
-    }
+    if (!IsValidGameTokenKey(tok, len)) return false;
     std::string key(tok, len);
-    {
+    bool dynamicToken = (key == "CURRENTSPEC");
+    if (!dynamicToken) {
         std::lock_guard<std::mutex> lk(g_gameTokenCacheMx);
         auto it = g_gameTokenCache.find(key);
         if (it != g_gameTokenCache.end()) { out = it->second; return !out.empty(); }
     }
     if (g_gameThreadId == 0 || GetCurrentThreadId() != g_gameThreadId) return false;
+    if (!g_fn_lcz && !g_fn_process_all_macros && !g_fn_process_complex_macros) return false;
+
+    // 1. Direct lcz() dictionary lookup (e.g. L_EMPTY_STAT_SLOT or any direct CSV key).
     std::string raw = CallLczRaw(key.c_str());
-    if (raw == "undefined" || raw == "0" || raw.find('{') != std::string::npos) raw.clear();
-    std::string val;
-    if (!raw.empty()) {
-        char c[256]; CleanTextForSpeech(raw.c_str(), c, sizeof(c));
+    if (!raw.empty() && raw.find('{') != std::string::npos) {
+        std::string expanded = CallProcessMacrosRaw(raw.c_str());
+        if (!expanded.empty()) raw = expanded;
+    }
+    // 2. Game macro expansion ({CONDNAME_*}, {CONDDESC_*}, {ACTION_*}, {RACE_*}, {GOD_*},
+    //    {SPEC_*}, {RELIC_*}, {CNAME_*}, {STAT_*}, {RES_*}, {CLASS_*}, {SPELL_*}, {TIMELINE}).
+    //    None of these are keys in lcz(); SiralimUltimate.exe expands them in process_all_macros().
+    if (raw.empty() || raw == "undefined" || raw == "0" || raw.find('{') != std::string::npos) {
+        std::string wrapped = "{" + key + "}";
+        raw = CallProcessMacrosRaw(wrapped.c_str());
+    }
+
+    std::string val = CleanResolvedMacroText(raw.c_str());
+    if (val.empty() && !raw.empty() && raw.find('{') == std::string::npos &&
+        raw != "undefined" && raw != "0" && raw.rfind("ERROR_LANG_", 0) != 0) {
+        // Fallback for icon-only macros where stripping [...] left no plain text.
+        char c[1024];
+        CleanTextForSpeech(raw.c_str(), c, sizeof(c));
         val = c;
     }
-    {
+    if (!dynamicToken) {
         std::lock_guard<std::mutex> lk(g_gameTokenCacheMx);
         g_gameTokenCache[key] = val;
     }
@@ -15811,6 +15895,7 @@ static void ApplyModLanguage(const char* langCode) {
     SyncNavigatorLanguage();
     g_specScreen.ScreenName = Tr(MSTR_CHOOSE_SPEC);
     g_langScreen.ScreenName = Tr(MSTR_CHOOSE_LANG);
+    RefreshModMenuTitle();
 
     // Invalidate all localized CSV and token caches so names reload in the new language
     g_creatureNamesLoaded   = false;
@@ -15869,107 +15954,562 @@ static int LookupGameIdByClassName(const char* className) {
     return 0;
 }
 
-enum NavAction {
-    NAV_NONE = 0,
-    NAV_POI_NEXT,       // ]
-    NAV_POI_PREV,       // [
-    NAV_CAT_NEXT,       // Ctrl+]
-    NAV_CAT_PREV,       // Ctrl+[
-    NAV_UNEXPLORED,     // - (closest POI in current category, starts navigation)
-    NAV_CANCEL,         // Backspace (stop beacon/guidance)
-    NAV_CREATURE_STATS, // = (read party creature stats)
-    NAV_REALM_EFFECTS,  // Ctrl+= (read active temporary realm effects)
-    NAV_POI_INFO,       // \ (backslash) — re-announce active POI info + facing direction
-    NAV_QUEST_INFO,     // ' (apostrophe) — re-read current quest info
-    NAV_TUTORIAL_RECALL,// Ctrl+' — re-read last tutorial popup
-    NAV_MENU_INFO,      // ; (semicolon) — read the active menu's info panel (.str) on demand
-    NAV_DEBUG_TOGGLE,   // F12 — toggle debug logging
-    NAV_HELP,           // F1 — read all available keybindings
+// ============================================================
+// Mod Configuration, WndProc Input Isolation & In-Game Mod Settings (F2)
+// ============================================================
+
+static ModConfig g_modConfig;
+static bool      g_modConfigLoaded = false;
+
+static const char* GetModConfigPath() {
+    static char path[MAX_PATH] = "";
+    if (!path[0]) {
+        GetModuleFileNameA(NULL, path, MAX_PATH);
+        char* lastSlash = strrchr(path, '\\');
+        if (lastSlash) strcpy(lastSlash + 1, "siralim_access_config.ini");
+    }
+    return path;
+}
+
+static void LoadModConfig() {
+    if (g_modConfigLoaded) return;
+    g_modConfigLoaded = true;
+    const char* path = GetModConfigPath();
+    bool loaded = LoadModConfigFile(path, g_modConfig);
+    SetBeaconVolume(g_modConfig.beaconVolume);
+    LogMsg("Mod config %s (%s): beaconVolume=%d%%",
+           loaded ? "loaded" : "initialized to defaults", path, g_modConfig.beaconVolume);
+}
+
+static void SaveModConfig() {
+    SetBeaconVolume(g_modConfig.beaconVolume);
+    const char* path = GetModConfigPath();
+    if (!SaveModConfigFile(path, g_modConfig)) {
+        LogMsg("WARNING: Failed to save mod config to %s", path);
+    }
+}
+
+// --- Win32 WndProc subclassing for complete input isolation while Mod Settings is open ---
+struct ModMenuKeyEvent {
+    int  vk;
+    bool ctrl;
+    bool shift;
+    bool alt;
+    bool isRepeat;
 };
 
-static NavAction ProcessInputKeys() {
-    NavAction action = NAV_NONE;
+static HWND                    g_gameHwnd = NULL;
+static WNDPROC                 g_origWndProc = NULL;
+static volatile bool           g_modMenuOpen = false;
+static volatile int            g_modMenuIgnoreVkUntilUp = 0;
+static int                     g_modMenuOpenFrame = 0;
+static int                     g_modMenuCloseCooldown = 0;
+static std::mutex              g_modMenuKeyMx;
+static std::vector<ModMenuKeyEvent> g_modMenuKeyQueue;
+static std::vector<ModMenuKeyEvent> g_hotkeyQueue;
 
-    // Don't intercept keys when the game window is not focused
+// Menu cursor & modal sub-states (main thread only)
+static const int MODMENU_ITEM_BEACON_VOL = 0;
+static const int MODMENU_ITEM_FIRST_KEY  = 1;
+static const int MODMENU_ITEM_RESET_ALL  = MODMENU_ITEM_FIRST_KEY + MOD_ACT_COUNT;
+static const int MODMENU_ITEM_CLOSE      = MODMENU_ITEM_RESET_ALL + 1;
+static const int MODMENU_ITEM_COUNT      = MODMENU_ITEM_CLOSE + 1;
+
+static int       g_modMenuIndex         = 0;
+static bool      g_modMenuCapturing     = false;
+static ModAction g_modMenuCaptureAction = MOD_ACT_MENU;
+static bool      g_modMenuResetConfirm  = false;
+static nav::Screen g_modMenuScreen;
+
+static void RefreshModMenuTitle() {
+    g_modMenuScreen.ScreenName = std::string(Tr(MSTR_MODMENU_TITLE)) + ". " + Tr(MSTR_MODMENU_HINT);
+}
+
+static void CallGameIoClear(CInstance* self, CInstance* other) {
+    if (!g_fn_io_clear || !self) return;
+    RValue res;
+    memset(&res, 0, sizeof(res));
+    g_fn_io_clear(res, self, other, 0, nullptr);
+}
+
+static HWND ResolveGameHwnd(CInstance* self, CInstance* other) {
+    if (g_fn_window_handle && self) {
+        RValue res;
+        memset(&res, 0, sizeof(res));
+        g_fn_window_handle(res, self, other, 0, nullptr);
+        if ((res.kind & 0x1F) == KIND_PTR && res.ptr) {
+            HWND h = (HWND)res.ptr;
+            if (IsWindow(h)) return h;
+        }
+    }
+    HWND fg = GetForegroundWindow();
+    if (fg && IsWindow(fg)) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(fg, &pid);
+        if (pid == GetCurrentProcessId()) return fg;
+    }
+    return NULL;
+}
+
+static LRESULT CALLBACK ModMenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_NCDESTROY) {
+        WNDPROC orig = g_origWndProc;
+        g_origWndProc = NULL;
+        g_gameHwnd = NULL;
+        if (orig) return CallWindowProcW(orig, hwnd, msg, wParam, lParam);
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+
+    if (g_modMenuOpen) {
+        // Keep Windows Alt+Tab and Alt+F4 working normally
+        if ((msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP) &&
+            (wParam == VK_TAB || wParam == VK_F4)) {
+            if (g_origWndProc) return CallWindowProcW(g_origWndProc, hwnd, msg, wParam, lParam);
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
+        }
+
+        if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
+            int vk = (int)(wParam & 0xFF);
+            if (vk == g_modMenuIgnoreVkUntilUp) {
+                return 0; // swallow the leftover WM_KEYDOWN from the opening hotkey press
+            }
+            if (!IsModifierVk(vk)) {
+                ModMenuKeyEvent ev;
+                ev.vk       = vk;
+                ev.ctrl     = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                ev.shift    = (GetKeyState(VK_SHIFT)   & 0x8000) != 0;
+                ev.alt      = (GetKeyState(VK_MENU)    & 0x8000) != 0;
+                ev.isRepeat = (lParam & 0x40000000) != 0;
+                std::lock_guard<std::mutex> lk(g_modMenuKeyMx);
+                if (g_modMenuKeyQueue.size() < 64) g_modMenuKeyQueue.push_back(ev);
+            }
+            return 0;
+        }
+        if (msg == WM_KEYUP || msg == WM_SYSKEYUP) {
+            int vk = (int)(wParam & 0xFF);
+            if (vk == g_modMenuIgnoreVkUntilUp) {
+                g_modMenuIgnoreVkUntilUp = 0;
+            }
+            return 0;
+        }
+        if (msg == WM_CHAR || msg == WM_SYSCHAR) {
+            return 0;
+        }
+    } else if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
+        // Observe fresh key-downs for gameplay mod hotkeys using the exact same WM_KEYDOWN +
+        // GetKeyState path that captures bindings inside Mod Settings (catches instant/synthetic
+        // Fn keys, Numpad nav keys, and screen-reader pass-through keys that GetAsyncKeyState misses).
+        // Do NOT swallow here so normal game keys (Backspace in text boxes, PageUp/PageDown in
+        // Battle History, Home in Tutorials, etc.) continue working normally for the game.
+        bool isRepeat = (lParam & 0x40000000) != 0;
+        int vk = (int)(wParam & 0xFF);
+        if (!isRepeat && !IsModifierVk(vk)) {
+            ModMenuKeyEvent ev;
+            ev.vk       = vk;
+            ev.ctrl     = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            ev.shift    = (GetKeyState(VK_SHIFT)   & 0x8000) != 0;
+            ev.alt      = (GetKeyState(VK_MENU)    & 0x8000) != 0;
+            ev.isRepeat = false;
+            std::lock_guard<std::mutex> lk(g_modMenuKeyMx);
+            if (g_hotkeyQueue.size() < 32) g_hotkeyQueue.push_back(ev);
+        }
+    }
+
+    if (g_origWndProc) return CallWindowProcW(g_origWndProc, hwnd, msg, wParam, lParam);
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+static void EnsureGameWndProcHooked(CInstance* self, CInstance* other) {
+    if (g_gameHwnd && IsWindow(g_gameHwnd) && g_origWndProc) return;
+    HWND hwnd = ResolveGameHwnd(self, other);
+    if (!hwnd) return;
+    WNDPROC prev = (WNDPROC)SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)ModMenuWndProc);
+    if (prev && prev != ModMenuWndProc) {
+        g_gameHwnd = hwnd;
+        g_origWndProc = prev;
+        LogMsg("ModMenu: WndProc hook installed on HWND=%p", (void*)hwnd);
+    }
+}
+
+static void UninstallGameWndProcHook() {
+    if (g_gameHwnd && g_origWndProc && IsWindow(g_gameHwnd)) {
+        SetWindowLongPtrW(g_gameHwnd, GWLP_WNDPROC, (LONG_PTR)g_origWndProc);
+    }
+    g_gameHwnd = NULL;
+    g_origWndProc = NULL;
+}
+
+static void OpenModMenu(CInstance* self, CInstance* other) {
+    LoadModConfig();
+    EnsureGameWndProcHooked(self, other);
+    {
+        std::lock_guard<std::mutex> lk(g_modMenuKeyMx);
+        g_modMenuKeyQueue.clear();
+        g_hotkeyQueue.clear();
+    }
+    memset(g_keyPrev, 0, sizeof(g_keyPrev));
+    g_modMenuIndex           = 0;
+    g_modMenuCapturing       = false;
+    g_modMenuResetConfirm    = false;
+    g_modMenuIgnoreVkUntilUp = g_modConfig.keys[MOD_ACT_MENU].vk;
+    g_modMenuOpenFrame       = g_frameCount;
+    g_modMenuOpen            = true;
+    RefreshModMenuTitle();
+    CallGameIoClear(self, other);
+    DebugLog("ModMenu: opened (hwnd=%p ignoreVk=%d)", (void*)g_gameHwnd, (int)g_modMenuIgnoreVkUntilUp);
+}
+
+static void CloseModMenu(CInstance* self, CInstance* other) {
+    g_modMenuOpen            = false;
+    g_modMenuCapturing       = false;
+    g_modMenuResetConfirm    = false;
+    g_modMenuIgnoreVkUntilUp = 0;
+    g_modMenuCloseCooldown   = 6;
+    {
+        std::lock_guard<std::mutex> lk(g_modMenuKeyMx);
+        g_modMenuKeyQueue.clear();
+        g_hotkeyQueue.clear();
+    }
+    memset(g_keyPrev, 0, sizeof(g_keyPrev));
+    CallGameIoClear(self, other);
+    SpeakText(Tr(MSTR_MODMENU_CLOSED), true);
+    DebugLog("ModMenu: closed");
+}
+
+static std::string ModMenuItemLabel(int idx) {
+    if (idx == MODMENU_ITEM_BEACON_VOL) {
+        return std::string(Tr(MSTR_MODMENU_BEACON_VOL)) + ", " + FormatBeaconVolumeValue(g_modConfig.beaconVolume);
+    }
+    if (idx >= MODMENU_ITEM_FIRST_KEY && idx < MODMENU_ITEM_FIRST_KEY + MOD_ACT_COUNT) {
+        ModAction act = (ModAction)(idx - MODMENU_ITEM_FIRST_KEY);
+        return std::string(Tr(ModActionNameId(act))) + ", " + FormatKeyBindingSpoken(g_modConfig.keys[act]);
+    }
+    if (idx == MODMENU_ITEM_RESET_ALL) {
+        return std::string(Tr(MSTR_MODMENU_RESET_ALL));
+    }
+    return std::string(Tr(MSTR_MODMENU_CLOSE_ITEM));
+}
+
+static int g_modMenuSyncedIndex = -999;
+
+static void ModMenuBuild(graph::GraphBuilder& b) {
+    for (int i = 0; i < MODMENU_ITEM_COUNT; ++i) {
+        graph::NodeVtable vt;
+        vt.Announcements.push_back(graph::NodeAnnouncement(
+            [i]() { return ModMenuItemLabel(i); }, graph::kind::Label));
+        b.Add(graph::ControlId::Structural("modmenu:" + std::to_string(i)), vt);
+    }
+}
+
+static void ModMenuSync(bool immediate) {
+    if (!g_modMenuOpen || !g_navigator) return;
+    if (g_modMenuIndex < 0) g_modMenuIndex = 0;
+    if (g_modMenuIndex >= MODMENU_ITEM_COUNT) g_modMenuIndex = MODMENU_ITEM_COUNT - 1;
+    if (!immediate && g_modMenuIndex == g_modMenuSyncedIndex) return;
+    g_modMenuSyncedIndex = g_modMenuIndex;
+    g_navigator->SyncToStructural(graph::ControlId::Structural("modmenu:" + std::to_string(g_modMenuIndex)));
+}
+
+static void RegisterModMenuScreen(nav::ScreenManager& mgr) {
+    g_modMenuScreen.ScreenName     = std::string(Tr(MSTR_MODMENU_TITLE)) + ". " + Tr(MSTR_MODMENU_HINT);
+    g_modMenuScreen.Layer          = 30; // topmost: above tutorials (25) and all game menus
+    g_modMenuScreen.KeepStateOnPop = false;
+    g_modMenuScreen.IsActive       = []() -> bool { return g_modMenuOpen; };
+    g_modMenuScreen.Build          = [](graph::GraphBuilder& b) { ModMenuBuild(b); };
+    g_modMenuScreen.OnPush         = []() { RefreshModMenuTitle(); g_modMenuSyncedIndex = -999; };
+    g_modMenuScreen.OnFocus        = []() { ModMenuSync(true); };
+    mgr.Register(&g_modMenuScreen);
+}
+
+static void AdjustModMenuBeaconVolume(int newVol) {
+    newVol = ClampBeaconVolume(newVol);
+    g_modConfig.beaconVolume = newVol;
+    SaveModConfig();
+    if (newVol > 0) RequestBeaconPreviewBeep(newVol);
+    SpeakText(FormatBeaconVolumeValue(newVol).c_str(), true);
+}
+
+static void ProcessModMenuKeyEvent(const ModMenuKeyEvent& ev, CInstance* self, CInstance* other) {
+    // 1. Key-capture mode for rebinding an action
+    if (g_modMenuCapturing) {
+        if (ev.isRepeat) return;
+        if (ev.vk == VK_ESCAPE && !ev.ctrl && !ev.shift && !ev.alt) {
+            g_modMenuCapturing = false;
+            SpeakText(Tr(MSTR_MODMENU_CANCELLED), true);
+            return;
+        }
+        ModAction act = g_modMenuCaptureAction;
+        g_modMenuCapturing = false;
+        if (ev.vk == VK_DELETE && !ev.ctrl && !ev.shift && !ev.alt) {
+            g_modConfig.ResetKey(act);
+            SaveModConfig();
+            std::string msg = TrFmt(MSTR_MODMENU_RESET_ONE, Tr(ModActionNameId(act)),
+                                    FormatKeyBindingSpoken(g_modConfig.keys[act]));
+            SpeakText(msg.c_str(), true);
+            return;
+        }
+        KeyBinding kb;
+        kb.vk    = ev.vk;
+        kb.ctrl  = ev.ctrl;
+        kb.shift = ev.shift;
+        kb.alt   = ev.alt;
+        bool swapped = false;
+        int conflict = g_modConfig.SetBinding(act, kb, &swapped);
+        SaveModConfig();
+        std::string actName = Tr(ModActionNameId(act));
+        std::string keyName = FormatKeyBindingSpoken(kb);
+        if (conflict >= 0) {
+            std::string otherName = Tr(ModActionNameId((ModAction)conflict));
+            std::string msg = TrFmt(swapped ? MSTR_MODMENU_BOUND_SWAPPED : MSTR_MODMENU_BOUND_UNBOUND,
+                                    actName, keyName, otherName);
+            SpeakText(msg.c_str(), true);
+        } else {
+            std::string msg = TrFmt(MSTR_MODMENU_BOUND, actName, keyName);
+            SpeakText(msg.c_str(), true);
+        }
+        return;
+    }
+
+    // 2. Toggle/close with Escape or the currently bound Mod Menu key
+    if (!ev.isRepeat) {
+        const KeyBinding& menuKb = g_modConfig.keys[MOD_ACT_MENU];
+        bool isMenuToggle = !menuKb.IsUnbound() &&
+                            ev.vk == menuKb.vk && ev.ctrl == menuKb.ctrl &&
+                            ev.shift == menuKb.shift && ev.alt == menuKb.alt;
+        if (ev.vk == VK_ESCAPE && !ev.ctrl && !ev.shift && !ev.alt) {
+            if (g_modMenuResetConfirm) {
+                g_modMenuResetConfirm = false;
+                SpeakText(Tr(MSTR_MODMENU_CANCELLED), true);
+            } else {
+                CloseModMenu(self, other);
+            }
+            return;
+        }
+        if (isMenuToggle) {
+            CloseModMenu(self, other);
+            return;
+        }
+    }
+
+    // 3. Vertical navigation (interrupts immediately via Graph A11y navigator)
+    if (ev.vk == VK_UP && !ev.ctrl && !ev.alt) {
+        g_modMenuResetConfirm = false;
+        if (g_modMenuIndex > 0) {
+            g_modMenuIndex--;
+            if (g_navigator) g_navigator->OnArrow(graph::Dir::Up);
+        } else {
+            SpeakText((ModMenuItemLabel(g_modMenuIndex) + ", " + TrPosOf(g_modMenuIndex + 1, MODMENU_ITEM_COUNT)).c_str(), true);
+        }
+        return;
+    }
+    if (ev.vk == VK_DOWN && !ev.ctrl && !ev.alt) {
+        g_modMenuResetConfirm = false;
+        if (g_modMenuIndex < MODMENU_ITEM_COUNT - 1) {
+            g_modMenuIndex++;
+            if (g_navigator) g_navigator->OnArrow(graph::Dir::Down);
+        } else {
+            SpeakText((ModMenuItemLabel(g_modMenuIndex) + ", " + TrPosOf(g_modMenuIndex + 1, MODMENU_ITEM_COUNT)).c_str(), true);
+        }
+        return;
+    }
+    if (ev.vk == VK_HOME && !ev.ctrl && !ev.alt) {
+        if (g_modMenuIndex == MODMENU_ITEM_BEACON_VOL) {
+            AdjustModMenuBeaconVolume(0);
+        } else {
+            g_modMenuResetConfirm = false;
+            g_modMenuIndex = 0;
+            if (g_navigator) g_navigator->OnEdge(graph::Dir::Up);
+        }
+        return;
+    }
+    if (ev.vk == VK_END && !ev.ctrl && !ev.alt) {
+        if (g_modMenuIndex == MODMENU_ITEM_BEACON_VOL) {
+            AdjustModMenuBeaconVolume(100);
+        } else {
+            g_modMenuResetConfirm = false;
+            g_modMenuIndex = MODMENU_ITEM_COUNT - 1;
+            if (g_navigator) g_navigator->OnEdge(graph::Dir::Down);
+        }
+        return;
+    }
+
+    // 4. Beacon volume slider controls (item 0)
+    if (g_modMenuIndex == MODMENU_ITEM_BEACON_VOL) {
+        int step = ev.shift ? 10 : 5;
+        if (ev.vk == VK_LEFT && !ev.ctrl && !ev.alt) {
+            AdjustModMenuBeaconVolume(g_modConfig.beaconVolume - step);
+            return;
+        }
+        if (ev.vk == VK_RIGHT && !ev.ctrl && !ev.alt) {
+            AdjustModMenuBeaconVolume(g_modConfig.beaconVolume + step);
+            return;
+        }
+        if (ev.vk == VK_PRIOR && !ev.ctrl && !ev.alt) {
+            AdjustModMenuBeaconVolume(g_modConfig.beaconVolume + 10);
+            return;
+        }
+        if (ev.vk == VK_NEXT && !ev.ctrl && !ev.alt) {
+            AdjustModMenuBeaconVolume(g_modConfig.beaconVolume - 10);
+            return;
+        }
+        if (!ev.isRepeat && (ev.vk == VK_RETURN || ev.vk == VK_SPACE) && !ev.ctrl && !ev.alt) {
+            if (g_modConfig.beaconVolume > 0) RequestBeaconPreviewBeep(g_modConfig.beaconVolume);
+            SpeakText(ModMenuItemLabel(MODMENU_ITEM_BEACON_VOL).c_str(), true);
+            return;
+        }
+        if (!ev.isRepeat && ev.vk == VK_DELETE && !ev.ctrl && !ev.alt) {
+            AdjustModMenuBeaconVolume(50);
+            return;
+        }
+        return;
+    }
+
+    // 5. Keybinding rows (1..MOD_ACT_COUNT)
+    if (g_modMenuIndex >= MODMENU_ITEM_FIRST_KEY && g_modMenuIndex < MODMENU_ITEM_FIRST_KEY + MOD_ACT_COUNT) {
+        if (ev.isRepeat) return;
+        ModAction act = (ModAction)(g_modMenuIndex - MODMENU_ITEM_FIRST_KEY);
+        if ((ev.vk == VK_RETURN || ev.vk == VK_SPACE) && !ev.ctrl && !ev.alt) {
+            g_modMenuCapturing = true;
+            g_modMenuCaptureAction = act;
+            std::string prompt = TrFmt(MSTR_MODMENU_CAPTURE_PROMPT, Tr(ModActionNameId(act)));
+            SpeakText(prompt.c_str(), true);
+            return;
+        }
+        if (ev.vk == VK_DELETE && !ev.ctrl && !ev.alt) {
+            g_modConfig.ResetKey(act);
+            SaveModConfig();
+            std::string msg = TrFmt(MSTR_MODMENU_RESET_ONE, Tr(ModActionNameId(act)),
+                                    FormatKeyBindingSpoken(g_modConfig.keys[act]));
+            SpeakText(msg.c_str(), true);
+            return;
+        }
+        return;
+    }
+
+    // 6. Reset all settings row (2-step confirm)
+    if (g_modMenuIndex == MODMENU_ITEM_RESET_ALL) {
+        if (ev.isRepeat) return;
+        if ((ev.vk == VK_RETURN || ev.vk == VK_SPACE) && !ev.ctrl && !ev.alt) {
+            if (!g_modMenuResetConfirm) {
+                g_modMenuResetConfirm = true;
+                SpeakText(Tr(MSTR_MODMENU_RESET_ALL_CONFIRM), true);
+            } else {
+                g_modMenuResetConfirm = false;
+                g_modConfig.ResetDefaults();
+                SaveModConfig();
+                SpeakText(Tr(MSTR_MODMENU_RESET_ALL_DONE), true);
+            }
+        }
+        return;
+    }
+
+    // 7. Close row
+    if (g_modMenuIndex == MODMENU_ITEM_CLOSE) {
+        if (!ev.isRepeat && (ev.vk == VK_RETURN || ev.vk == VK_SPACE) && !ev.ctrl && !ev.alt) {
+            CloseModMenu(self, other);
+        }
+    }
+}
+
+static void TickModMenu(CInstance* self, CInstance* other) {
+    // Proactively hook the game window once available so even the first F2 press is isolated.
+    if (!g_gameHwnd) EnsureGameWndProcHooked(self, other);
+
+    if (g_modMenuOpen) {
+        EnsureGameWndProcHooked(self, other);
+        CallGameIoClear(self, other);
+        // Safety net: clear the opening-key guard once the physical key is released
+        int igVk = g_modMenuIgnoreVkUntilUp;
+        if (igVk > 0 && (g_frameCount - g_modMenuOpenFrame) >= 6 &&
+            (GetAsyncKeyState(igVk) & 0x8000) == 0) {
+            g_modMenuIgnoreVkUntilUp = 0;
+        }
+        std::vector<ModMenuKeyEvent> events;
+        {
+            std::lock_guard<std::mutex> lk(g_modMenuKeyMx);
+            events.swap(g_modMenuKeyQueue);
+        }
+        for (const ModMenuKeyEvent& ev : events) {
+            if (!g_modMenuOpen) break;
+            ProcessModMenuKeyEvent(ev, self, other);
+        }
+        return;
+    }
+    if (g_modMenuCloseCooldown > 0) {
+        g_modMenuCloseCooldown--;
+        CallGameIoClear(self, other);
+        memset(g_keyPrev, 0, sizeof(g_keyPrev));
+    }
+}
+
+// Dynamic rebindable hotkey dispatch driven by g_modConfig.keys[0..MOD_ACT_COUNT-1].
+// Uses WM_KEYDOWN events from ModMenuWndProc (exact parity with key-capture in Mod Settings),
+// falling back to GetAsyncKeyState only if the game window is not yet subclassed.
+static ModAction ProcessInputKeys() {
+    if (g_modMenuOpen || g_modMenuCloseCooldown > 0) {
+        std::lock_guard<std::mutex> lk(g_modMenuKeyMx);
+        g_hotkeyQueue.clear();
+        return MOD_ACT_COUNT;
+    }
+
+    if (g_gameHwnd && g_origWndProc) {
+        std::vector<ModMenuKeyEvent> events;
+        {
+            std::lock_guard<std::mutex> lk(g_modMenuKeyMx);
+            events.swap(g_hotkeyQueue);
+        }
+        ModAction triggered = MOD_ACT_COUNT;
+        for (const ModMenuKeyEvent& ev : events) {
+            if (ev.vk <= 0 || ev.vk >= 256) continue;
+            ModAction matched = g_modConfig.MatchPressed(ev.vk, ev.ctrl, ev.shift, ev.alt);
+            if (matched != MOD_ACT_COUNT && triggered == MOD_ACT_COUNT &&
+                g_frameCount - g_keyLastFrame[ev.vk] >= KEY_DEBOUNCE_FRAMES) {
+                g_keyLastFrame[ev.vk] = g_frameCount;
+                triggered = matched;
+                DebugLog("[HOTKEY] WndProc vk=0x%02X ctrl=%d shift=%d alt=%d -> act=%d",
+                         ev.vk, ev.ctrl ? 1 : 0, ev.shift ? 1 : 0, ev.alt ? 1 : 0, (int)matched);
+            }
+        }
+        return triggered;
+    }
+
+    // Fallback path when WndProc hook is not yet installed
     HWND fg = GetForegroundWindow();
     if (fg) {
         DWORD fgPid = 0;
         GetWindowThreadProcessId(fg, &fgPid);
         if (fgPid != GetCurrentProcessId()) {
-            // Clear key states so we don't get phantom "just pressed" on refocus
             memset(g_keyPrev, 0, sizeof(g_keyPrev));
-            return NAV_NONE;
+            return MOD_ACT_COUNT;
         }
     }
 
-    bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+    bool ctrlDown  = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+    bool shiftDown = (GetAsyncKeyState(VK_SHIFT)   & 0x8000) != 0;
+    bool altDown   = (GetAsyncKeyState(VK_MENU)    & 0x8000) != 0;
 
-    // Read physical key states (each VK only once to avoid edge-detection issues)
-    int vkeys[] = { VK_OEM_4, VK_OEM_6, VK_OEM_MINUS, VK_BACK, VK_OEM_PLUS, VK_OEM_5, VK_F12, VK_OEM_7, VK_OEM_1, VK_F1 };
-    bool justPressed[10] = {};
-    for (int i = 0; i < 10; i++) {
-        bool curDown = (GetAsyncKeyState(vkeys[i]) & 0x8000) != 0;
-        justPressed[i] = curDown && !g_keyPrev[vkeys[i]];
-        g_keyPrev[vkeys[i]] = curDown;
-    }
-    // vkeys[0]=[, vkeys[1]=], vkeys[2]=-, vkeys[3]=Backspace, vkeys[4]==, vkeys[5]=\, vkeys[6]=F12, vkeys[7]=', vkeys[8]=;, vkeys[9]=F1
+    bool polled[256] = {};
+    ModAction triggered = MOD_ACT_COUNT;
+    for (int i = 0; i < MOD_ACT_COUNT; ++i) {
+        int vk = g_modConfig.keys[i].vk;
+        if (vk <= 0 || vk >= 256 || polled[vk]) continue;
+        polled[vk] = true;
 
-    // Check Ctrl combos first (higher priority)
-    if (ctrlDown) {
-        if (justPressed[1] && g_frameCount - g_keyLastFrame[VK_OEM_6] >= KEY_DEBOUNCE_FRAMES) {
-            g_keyLastFrame[VK_OEM_6] = g_frameCount;
-            action = NAV_CAT_NEXT;    // Ctrl+]
-        } else if (justPressed[0] && g_frameCount - g_keyLastFrame[VK_OEM_4] >= KEY_DEBOUNCE_FRAMES) {
-            g_keyLastFrame[VK_OEM_4] = g_frameCount;
-            action = NAV_CAT_PREV;    // Ctrl+[
-        } else if (justPressed[7] && g_frameCount - g_keyLastFrame[VK_OEM_7] >= KEY_DEBOUNCE_FRAMES) {
-            g_keyLastFrame[VK_OEM_7] = g_frameCount;
-            action = NAV_TUTORIAL_RECALL; // Ctrl+'
-        } else if (justPressed[4] && g_frameCount - g_keyLastFrame[VK_OEM_PLUS] >= KEY_DEBOUNCE_FRAMES) {
-            g_keyLastFrame[VK_OEM_PLUS] = g_frameCount;
-            action = NAV_REALM_EFFECTS; // Ctrl+=
-        }
-    } else {
-        if (justPressed[1] && g_frameCount - g_keyLastFrame[VK_OEM_6] >= KEY_DEBOUNCE_FRAMES) {
-            g_keyLastFrame[VK_OEM_6] = g_frameCount;
-            action = NAV_POI_NEXT;    // ]
-        } else if (justPressed[0] && g_frameCount - g_keyLastFrame[VK_OEM_4] >= KEY_DEBOUNCE_FRAMES) {
-            g_keyLastFrame[VK_OEM_4] = g_frameCount;
-            action = NAV_POI_PREV;    // [
-        } else if (justPressed[2] && g_frameCount - g_keyLastFrame[VK_OEM_MINUS] >= KEY_DEBOUNCE_FRAMES) {
-            g_keyLastFrame[VK_OEM_MINUS] = g_frameCount;
-            action = NAV_UNEXPLORED;  // - : navigate to the closest POI in the current category
-        } else if (justPressed[3] && g_frameCount - g_keyLastFrame[VK_BACK] >= KEY_DEBOUNCE_FRAMES) {
-            g_keyLastFrame[VK_BACK] = g_frameCount;
-            action = NAV_CANCEL;      // Backspace (Escape stays free for the game menu)
-        } else if (justPressed[4] && g_frameCount - g_keyLastFrame[VK_OEM_PLUS] >= KEY_DEBOUNCE_FRAMES) {
-            g_keyLastFrame[VK_OEM_PLUS] = g_frameCount;
-            action = NAV_CREATURE_STATS; // =
-        } else if (justPressed[5] && g_frameCount - g_keyLastFrame[VK_OEM_5] >= KEY_DEBOUNCE_FRAMES) {
-            g_keyLastFrame[VK_OEM_5] = g_frameCount;
-            action = NAV_POI_INFO;       // backslash
-        } else if (justPressed[7] && g_frameCount - g_keyLastFrame[VK_OEM_7] >= KEY_DEBOUNCE_FRAMES) {
-            g_keyLastFrame[VK_OEM_7] = g_frameCount;
-            action = NAV_QUEST_INFO;     // apostrophe
-        } else if (justPressed[8] && g_frameCount - g_keyLastFrame[VK_OEM_1] >= KEY_DEBOUNCE_FRAMES) {
-            g_keyLastFrame[VK_OEM_1] = g_frameCount;
-            action = NAV_MENU_INFO;      // semicolon
+        bool curDown = (GetAsyncKeyState(vk) & 0x8000) != 0;
+        bool justPressed = curDown && !g_keyPrev[vk];
+        g_keyPrev[vk] = curDown;
+
+        if (justPressed && triggered == MOD_ACT_COUNT &&
+            g_frameCount - g_keyLastFrame[vk] >= KEY_DEBOUNCE_FRAMES) {
+            ModAction matched = g_modConfig.MatchPressed(vk, ctrlDown, shiftDown, altDown);
+            if (matched != MOD_ACT_COUNT) {
+                g_keyLastFrame[vk] = g_frameCount;
+                triggered = matched;
+            }
         }
     }
 
-    // F12 — debug toggle (works with or without Ctrl)
-    if (justPressed[6] && g_frameCount - g_keyLastFrame[VK_F12] >= KEY_DEBOUNCE_FRAMES) {
-        g_keyLastFrame[VK_F12] = g_frameCount;
-        action = NAV_DEBUG_TOGGLE;
-    }
-
-    // F1 — help (works with or without Ctrl)
-    if (justPressed[9] && g_frameCount - g_keyLastFrame[VK_F1] >= KEY_DEBOUNCE_FRAMES) {
-        g_keyLastFrame[VK_F1] = g_frameCount;
-        action = NAV_HELP;
-    }
-
-    return action;
+    return triggered;
 }
 
 // ============================================================
@@ -16024,6 +16564,8 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
             { 0x790b7f0, &g_fn_position_meeting,            "position_meeting" },
             { 0x7908c40, &g_fn_instance_position,           "instance_position" },
             { 0x790b150, &g_fn_place_free,                  "place_free" },
+            { 0x7910cb0, &g_fn_io_clear,                    "io_clear" },
+            { 0x7a750e0, &g_fn_window_handle,               "window_handle" },
         };
         int numFuncs = sizeof(funcs) / sizeof(funcs[0]);
         int found = 0;
@@ -16061,6 +16603,8 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
         if (IsValidCodePtr(g_exeBase + 0x66285d0)) g_fn_scr_RawConditionName   = (YYGML_ScriptFn)(g_exeBase + 0x66285d0);
         if (IsValidCodePtr(g_exeBase + 0x1fa33b0)) g_fn_scr_ConditionDesc      = (YYGML_ScriptFn)(g_exeBase + 0x1fa33b0);
         if (IsValidCodePtr(g_exeBase + 0x1dc5060)) g_fn_lcz                    = (YYGML_ScriptFn)(g_exeBase + 0x1dc5060);
+        if (IsValidCodePtr(g_exeBase + 0x6847c30)) g_fn_process_all_macros     = (YYGML_ScriptFn)(g_exeBase + 0x6847c30);
+        if (IsValidCodePtr(g_exeBase + 0x6848590)) g_fn_process_complex_macros = (YYGML_ScriptFn)(g_exeBase + 0x6848590);
         if (IsValidCodePtr(g_exeBase + 0x1f22140)) g_fn_scr_BiomeName          = (YYGML_ScriptFn)(g_exeBase + 0x1f22140);
         if (IsValidCodePtr(g_exeBase + 0x1f21450)) g_fn_scr_BiomeGod           = (YYGML_ScriptFn)(g_exeBase + 0x1f21450);
         if (IsValidCodePtr(g_exeBase + 0x6630710)) g_fn_scr_RealmBoostName     = (YYGML_ScriptFn)(g_exeBase + 0x6630710);
@@ -16104,10 +16648,11 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
         if (IsValidCodePtr(g_exeBase + 0x028c140)) g_fn_free_rvalue            = (YYGML_FreeRVFn)(g_exeBase + 0x028c140);
         if (IsValidCodePtr(g_exeBase + 0x7940290)) g_fn_inst_iter_init         = (YYGML_InstIterInitFn)(g_exeBase + 0x7940290);
         if (IsValidCodePtr(g_exeBase + 0x79404d0)) g_fn_inst_iter_first        = (YYGML_InstIterFirstFn)(g_exeBase + 0x79404d0);
-        LogMsg("  YYC helpers: getName=%p getDesc=%p condName=%p condDesc=%p lcz=%p biome=%p bgod=%p rboost=%p rprop=%p elvl=%p pers=%p/%p/%p push=%p pop=%p free=%p",
+        LogMsg("  YYC helpers: getName=%p getDesc=%p condName=%p condDesc=%p lcz=%p macros=%p/%p biome=%p bgod=%p rboost=%p rprop=%p elvl=%p pers=%p/%p/%p push=%p pop=%p free=%p",
             (void*)g_fn_inv_ItemGetName, (void*)g_fn_inv_ItemGetDescription,
             (void*)g_fn_scr_RawConditionName, (void*)g_fn_scr_ConditionDesc,
-            (void*)g_fn_lcz, (void*)g_fn_scr_BiomeName, (void*)g_fn_scr_BiomeGod,
+            (void*)g_fn_lcz, (void*)g_fn_process_all_macros, (void*)g_fn_process_complex_macros,
+            (void*)g_fn_scr_BiomeName, (void*)g_fn_scr_BiomeGod,
             (void*)g_fn_scr_RealmBoostName, (void*)g_fn_scr_RealmPropertyName, (void*)g_fn_scr_GetEnemyLevel,
             (void*)g_fn_scr_PersonalityString, (void*)g_fn_scr_PersonalityStatInc, (void*)g_fn_scr_PersonalityStatDec,
             (void*)g_fn_push_ctx, (void*)g_fn_pop_ctx, (void*)g_fn_free_rvalue);
@@ -16351,6 +16896,11 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
             g_gameThreadId = GetCurrentThreadId();
             try {
                 GetScreenManager().Tick();
+                TickModMenu(self, other);
+                if (!g_modMenuOpen && g_modMenuCloseCooldown == 6) {
+                    // Pop g_modMenuScreen immediately on the same frame it closed
+                    GetScreenManager().Tick();
+                }
                 // Single-item menu Up/Down re-read: when a kernel menu has only 1 item,
                 // pressing Up/Down/W/S (or remapped Up/Down) cannot move selection, so re-read it.
                 static bool s_singleItemUpDownPrev = false;
@@ -16373,7 +16923,7 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
                         top != &g_achieveMenuScreen && top != &g_historyScreen &&
                         top != &g_altarBlessScreen &&
                         top != &g_victoryScreen && top != &g_creditsScreen &&
-                        top != &g_splashScreen) {
+                        top != &g_splashScreen && top != &g_modMenuScreen) {
                         g_navigator->ReannounceIfSingleItem(/*interrupt=*/true);
                     }
                 }
@@ -16382,6 +16932,12 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
             } catch (...) {
                 DebugLog("[NAV] Tick threw (unknown exception)");
             }
+        }
+
+        // While the in-game Mod Settings overlay is open (or draining close keys), pause all
+        // underlying game hotkey/screen polling so nothing interrupts the mod menu.
+        if (g_modMenuOpen || g_modMenuCloseCooldown > 0) {
+            break;
         }
 
         // Detect and track game language (global.language is a string code like "en", "de", "zh-Hant").
@@ -16398,33 +16954,50 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
             }
         }
 
-        // --- K. Every frame: keyboard input for navigation ---
+        // --- K. Every frame: keyboard input for navigation & mod hotkeys ---
         {
-            NavAction navAction = ProcessInputKeys();
+            ModAction modAction = ProcessInputKeys();
             bool uiOpen = g_inBattle ||
                           (g_screenMgr && g_screenMgr->Top() != nullptr) ||
                           (g_activeMenuObjIdx >= 0) ||
                           InputWidgetAlive() ||
                           g_realmSelActive;
-            switch (navAction) {
-            case NAV_POI_NEXT:
+            if (modAction != MOD_ACT_COUNT && uiOpen &&
+                (modAction == MOD_ACT_POI_NEXT || modAction == MOD_ACT_POI_PREV ||
+                 modAction == MOD_ACT_CAT_NEXT || modAction == MOD_ACT_CAT_PREV ||
+                 modAction == MOD_ACT_POI_CLOSEST || modAction == MOD_ACT_POI_INFO)) {
+                DebugLog("[HOTKEY] nav act=%d suppressed by uiOpen (battle=%d top=%p activeMenu=%d input=%d realmSel=%d)",
+                         (int)modAction, g_inBattle ? 1 : 0,
+                         (void*)(g_screenMgr ? g_screenMgr->Top() : nullptr),
+                         g_activeMenuObjIdx, InputWidgetAlive() ? 1 : 0, g_realmSelActive ? 1 : 0);
+            }
+            switch (modAction) {
+            case MOD_ACT_MENU: {
+                const KeyBinding& mk = g_modConfig.keys[MOD_ACT_MENU];
+                bool safeInTextInput = (mk.vk >= VK_F1 && mk.vk <= VK_F24) || mk.ctrl || mk.alt;
+                if (!InputWidgetAlive() || safeInTextInput) {
+                    OpenModMenu(self, other);
+                }
+                break;
+            }
+            case MOD_ACT_POI_NEXT:
                 if (!uiOpen) CyclePOI(self, other, +1);
                 break;
-            case NAV_POI_PREV:
+            case MOD_ACT_POI_PREV:
                 if (!uiOpen) CyclePOI(self, other, -1);
                 break;
-            case NAV_CAT_NEXT:
+            case MOD_ACT_CAT_NEXT:
                 if (!uiOpen) CycleCategory(+1);
                 break;
-            case NAV_CAT_PREV:
+            case MOD_ACT_CAT_PREV:
                 if (!uiOpen) CycleCategory(-1);
                 break;
-            case NAV_UNEXPLORED:
-                // Minus: jump to the closest point of interest in the current category filter
-                // (the [ ] list is sorted nearest first) and start navigating to it.
+            case MOD_ACT_POI_CLOSEST:
+                // Jump to the closest point of interest in the current category filter
+                // (the POI list is sorted nearest first) and start navigating to it.
                 if (!uiOpen) { g_navSel = -1; CyclePOI(self, other, +1); }
                 break;
-            case NAV_CANCEL:
+            case MOD_ACT_STOP_NAV:
                 // Backspace also deletes characters in text inputs (naming), so ignore it there.
                 if (!InputWidgetAlive() && (g_beaconActive || g_guideActive || g_pathGuidanceActive)) {
                     StopGuide();
@@ -16432,13 +17005,13 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
                     SpeakText(Tr(MSTR_POI_NAV_CANCELLED));
                 }
                 break;
-            case NAV_CREATURE_STATS:
+            case MOD_ACT_PARTY_STATS:
                 if (!InputWidgetAlive()) ReadCreatureStats(self, other);
                 break;
-            case NAV_POI_INFO:
+            case MOD_ACT_POI_INFO:
                 if (!uiOpen) AnnouncePOIInfo(self, other);
                 break;
-            case NAV_QUEST_INFO: {
+            case MOD_ACT_QUEST_INFO: {
                 // Enumerate ONLY active quests from global.quests (verified from obj_questlog_Create_0:
                 // global.quests = Current Quests, global.quests_completed = Completed Quests).
                 // Iterating raw obj_quest instances would include every completed tutorial quest forever.
@@ -16505,7 +17078,7 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
                 }
                 break;
             }
-            case NAV_TUTORIAL_RECALL: {
+            case MOD_ACT_TUTORIAL_RECALL: {
                 if (!g_lastTutorialTitle.empty() || !g_lastTutorialParas.empty()) {
                     std::string recalled = FormatTutorialRecall(g_lastTutorialTitle, g_lastTutorialParas);
                     SpeakText(recalled.c_str(), true);
@@ -16514,12 +17087,12 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
                 }
                 break;
             }
-            case NAV_REALM_EFFECTS: {
+            case MOD_ACT_REALM_EFFECTS: {
                 std::string effects = ReadActiveRealmEffects();
                 SpeakText(effects.c_str(), true);
                 break;
             }
-            case NAV_MENU_INFO: {
+            case MOD_ACT_MENU_INFO: {
                 // If the Teleportation Shrine realm selector is open, read its Realm Info panel
                 // (depth, enemy level, instability, realm properties, cost, Power).
                 if (g_realmSelActive && g_realmSelInstId > 0) {
@@ -16552,14 +17125,16 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
                 }
                 break;
             }
-            case NAV_DEBUG_TOGGLE:
+            case MOD_ACT_DEBUG_TOGGLE:
                 g_debugMode = !g_debugMode;
                 LogMsg("Debug mode %s", g_debugMode ? "ON" : "OFF");
                 SpeakText(Tr(g_debugMode ? MSTR_DEBUG_ON : MSTR_DEBUG_OFF), true);
                 break;
-            case NAV_HELP:
-                SpeakText(Tr(MSTR_F1_HELP));
+            case MOD_ACT_HELP: {
+                std::string helpText = FormatDynamicHelpText(g_modConfig);
+                SpeakText(helpText.c_str(), true);
                 break;
+            }
             default:
                 break;
             }
@@ -18692,6 +19267,9 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
                 LogMsg("ERROR: Could not create background thread (error %lu)", GetLastError());
             }
 
+            // Load saved user mod settings (beacon volume + custom keybindings)
+            LoadModConfig();
+
             // Start audio beacon thread
             StartBeaconThread();
             break;
@@ -18699,6 +19277,8 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
         case DLL_PROCESS_DETACH:
             LogMsg("Proxy DLL unloading...");
             g_running = false;
+            g_modMenuOpen = false;
+            UninstallGameWndProcHook();
 
             // Stop audio
             StopBeaconThread();

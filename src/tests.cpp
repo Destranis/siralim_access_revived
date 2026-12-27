@@ -15,6 +15,7 @@
 #include "tutorial_data.h"
 #include "god_data.h"
 #include "realm_format.h"
+#include "mod_config.h"
 
 namespace realm_obj_test {
 enum POICategory { CAT_NPC = 0, CAT_CHEST, CAT_SHRINE, CAT_PORTAL, CAT_BREAKABLE, CAT_OBJECT, CAT_COUNT };
@@ -4098,6 +4099,130 @@ TEST(battle_target_header_sighted_parity_and_knowledge_gate) {
     ASSERT_STR_EQ(deadEnemy.c_str(), "Enemy Direwolf, Death, Dead.");
 }
 
+TEST(game_token_validation_and_resolved_macro_cleaning) {
+    // Token validation: standard tokens + multi-word race tokens + invalid inputs
+    ASSERT(IsValidGameTokenKey("CONDNAME_DEBUFF_CURSED", 22));
+    ASSERT(IsValidGameTokenKey("CONDNAME_MINION_GUARDIANOFSURATHLI", 34));
+    ASSERT(IsValidGameTokenKey("RACE_Diabolic Horde", 19));
+    ASSERT(IsValidGameTokenKey("L_EMPTY_STAT_SLOT", 17));
+    ASSERT(!IsValidGameTokenKey("", 0));
+    ASSERT(!IsValidGameTokenKey("   ", 3));
+    ASSERT(!IsValidGameTokenKey("BAD{TOKEN}", 10));
+    ASSERT(!IsValidGameTokenKey("12345678901234567890123456789012345678901234567", 47));
+
+    // Resolved macro cleaning: strips Scribble color/icon tags cleanly without duplicating icon words
+    ASSERT_STR_EQ(CleanResolvedMacroText("[#FF5555][stat_b_cursed] \xE8\xAF\x85\xE5\x92\x92[c_white]").c_str(),
+                  "\xE8\xAF\x85\xE5\x92\x92"); // 诅咒 (zh-Hans Cursed)
+    ASSERT_STR_EQ(CleanResolvedMacroText("[#FF5555][stat_b_cursed] \xE8\xA9\x9B\xE5\x92\x92[c_white]").c_str(),
+                  "\xE8\xA9\x9B\xE5\x92\x92"); // 詛咒 (zh-Hant Cursed)
+    ASSERT_STR_EQ(CleanResolvedMacroText("[c_gold][stat_atk] \xE6\x94\xBB\xE5\x87\xBB[c_white]").c_str(),
+                  "\xE6\x94\xBB\xE5\x87\xBB"); // 攻击 (zh-Hans Attack, no duplicate)
+    ASSERT_STR_EQ(CleanResolvedMacroText("[resource_brimstone] \xE7\xA1\xAB\xE7\xA3\xBA").c_str(),
+                  "\xE7\xA1\xAB\xE7\xA3\xBA"); // 硫磺 (zh-Hans Brimstone, no duplicate)
+    ASSERT_STR_EQ(CleanResolvedMacroText("[icons,1861] \xE7\x94\x9F\xE5\x91\xBD").c_str(),
+                  "\xE7\x94\x9F\xE5\x91\xBD"); // 生命 (zh-Hans Life, no duplicate)
+    ASSERT_STR_EQ(CleanResolvedMacroText("[c_lime][battle_attack] attacks[c_white]").c_str(),
+                  "attacks");
+    ASSERT_STR_EQ(CleanResolvedMacroText("  [stat_b_poison]  Poisoned  ").c_str(),
+                  "Poisoned");
+
+    // Rejects errors, sentinels, and unexpanded braces
+    ASSERT_STR_EQ(CleanResolvedMacroText("ERROR_LANG_COND:BAD").c_str(), "");
+    ASSERT_STR_EQ(CleanResolvedMacroText("undefined").c_str(), "");
+    ASSERT_STR_EQ(CleanResolvedMacroText("0").c_str(), "");
+    ASSERT_STR_EQ(CleanResolvedMacroText("{CONDNAME_DEBUFF_CURSED}").c_str(), "");
+    ASSERT_STR_EQ(CleanResolvedMacroText("Still has {STAT_attack} unexpanded").c_str(), "");
+    ASSERT_STR_EQ(CleanResolvedMacroText("[god_surathli]").c_str(), "");
+}
+
+TEST(mod_config_defaults_and_roundtrip_ini) {
+    SetModLanguageByCode("en");
+    ModConfig cfg;
+    ASSERT(cfg.beaconVolume == 50);
+    // All 15 default bindings must be valid and mutually distinct
+    for (int i = 0; i < MOD_ACT_COUNT; ++i) {
+        ASSERT(!cfg.keys[i].IsUnbound());
+        for (int j = i + 1; j < MOD_ACT_COUNT; ++j) {
+            ASSERT(cfg.keys[i] != cfg.keys[j]);
+        }
+    }
+    ASSERT(cfg.keys[MOD_ACT_MENU].vk == VK_F2);
+    ASSERT(!cfg.keys[MOD_ACT_MENU].ctrl);
+
+    // Modify volume & bindings, serialize, parse back, and verify exact roundtrip
+    cfg.beaconVolume = 85;
+    cfg.keys[MOD_ACT_MENU]       = { VK_F9, false, false, false };
+    cfg.keys[MOD_ACT_POI_NEXT]   = { VK_NUMPAD6, true, true, false };
+    cfg.keys[MOD_ACT_POI_PREV]   = { 0xE2, false, false, true };
+    cfg.keys[MOD_ACT_MENU_INFO]  = KeyBinding{}; // unbound
+
+    std::string ini = SerializeModConfig(cfg);
+    ModConfig parsed;
+    ParseModConfig(ini, parsed);
+    ASSERT(parsed.beaconVolume == 85);
+    ASSERT(parsed.keys[MOD_ACT_MENU]      == cfg.keys[MOD_ACT_MENU]);
+    ASSERT(parsed.keys[MOD_ACT_POI_NEXT]  == cfg.keys[MOD_ACT_POI_NEXT]);
+    ASSERT(parsed.keys[MOD_ACT_POI_PREV]  == cfg.keys[MOD_ACT_POI_PREV]);
+    ASSERT(parsed.keys[MOD_ACT_MENU_INFO].IsUnbound());
+
+    // Broken config with mod_menu=None and out-of-range volume clamps safely
+    ModConfig clamped;
+    ParseModConfig("[Audio]\nbeacon_volume=999\n[Keybindings]\nmod_menu=None\n", clamped);
+    ASSERT(clamped.beaconVolume == 100);
+    ASSERT(clamped.keys[MOD_ACT_MENU] == DefaultKeyBinding(MOD_ACT_MENU));
+
+    ParseModConfig("beacon_volume=-40\n", clamped);
+    ASSERT(clamped.beaconVolume == 0);
+}
+
+TEST(mod_config_conflict_resolution_and_matching) {
+    SetModLanguageByCode("en");
+    ModConfig cfg;
+
+    // Exact modifier matching distinguishes ] vs Ctrl+]
+    ASSERT((int)cfg.MatchPressed(VK_OEM_6, false, false, false) == (int)MOD_ACT_POI_NEXT);
+    ASSERT((int)cfg.MatchPressed(VK_OEM_6, true,  false, false) == (int)MOD_ACT_CAT_NEXT);
+    ASSERT((int)cfg.MatchPressed(VK_OEM_6, false, true,  false) == (int)MOD_ACT_COUNT);
+
+    // Binding POI_NEXT onto POI_PREV's key unbinds POI_PREV
+    bool swapped = false;
+    int conflict = cfg.SetBinding(MOD_ACT_POI_NEXT, DefaultKeyBinding(MOD_ACT_POI_PREV), &swapped);
+    ASSERT(conflict == (int)MOD_ACT_POI_PREV);
+    ASSERT(!swapped);
+    ASSERT(cfg.keys[MOD_ACT_POI_PREV].IsUnbound());
+    ASSERT(cfg.keys[MOD_ACT_POI_NEXT] == DefaultKeyBinding(MOD_ACT_POI_PREV));
+
+    // Binding HELP onto MOD_ACT_MENU's key (F2) SWAPS so Mod Menu never becomes unreachable
+    conflict = cfg.SetBinding(MOD_ACT_HELP, DefaultKeyBinding(MOD_ACT_MENU), &swapped);
+    ASSERT(conflict == (int)MOD_ACT_MENU);
+    ASSERT(swapped);
+    ASSERT(cfg.keys[MOD_ACT_HELP].vk == VK_F2);
+    ASSERT(cfg.keys[MOD_ACT_MENU].vk == VK_F1);
+
+    // Dynamic F1 help text reflects custom bindings and switches cleanly to zh-Hans
+    std::string helpEn = FormatDynamicHelpText(cfg);
+    ASSERT(helpEn.find("F1: Open Mod Settings") != std::string::npos);
+    ASSERT(helpEn.find("F2: Speak Keybindings") != std::string::npos);
+
+    SetModLanguageByCode("zh-Hans");
+    std::string helpZh = FormatDynamicHelpText(cfg);
+    ASSERT(helpZh.find("F1: \xE6\x89\x93\xE5\xBC\x80\xE6\xA8\xA1\xE7\xBB\x84\xE8\xAE\xBE\xE7\xBD\xAE") != std::string::npos);
+    SetModLanguageByCode("en");
+}
+
+TEST(mod_config_beacon_volume_formatting) {
+    SetModLanguageByCode("en");
+    ASSERT_STR_EQ(FormatBeaconVolumeValue(0).c_str(), "Muted");
+    ASSERT_STR_EQ(FormatBeaconVolumeValue(-5).c_str(), "Muted");
+    ASSERT_STR_EQ(FormatBeaconVolumeValue(50).c_str(), "50%");
+    ASSERT_STR_EQ(FormatBeaconVolumeValue(100).c_str(), "100%");
+    ASSERT_STR_EQ(FormatBeaconVolumeValue(150).c_str(), "100%");
+
+    SetModLanguageByCode("zh-Hans");
+    ASSERT_STR_EQ(FormatBeaconVolumeValue(0).c_str(), "\xE9\x9D\x99\xE9\x9F\xB3"); // 静音
+    SetModLanguageByCode("en");
+}
+
 int main() {
     printf("=== Siralim Ultimate Accessibility Proxy Tests ===\n\n");
 
@@ -4428,6 +4553,12 @@ int main() {
     RUN_TEST(battle_class_matchup_all_pairs);
     RUN_TEST(battle_health_bar_percent_and_resistant_debuffs);
     RUN_TEST(battle_target_header_sighted_parity_and_knowledge_gate);
+    RUN_TEST(game_token_validation_and_resolved_macro_cleaning);
+
+    printf("\n[In-Game Mod Settings, Rebindable Keys & Beacon Volume]\n");
+    RUN_TEST(mod_config_defaults_and_roundtrip_ini);
+    RUN_TEST(mod_config_conflict_resolution_and_matching);
+    RUN_TEST(mod_config_beacon_volume_formatting);
 
     printf("\n=== Results: %d/%d passed", g_testsPassed, g_testsRun);
     if (g_testsFailed > 0) {

@@ -50,7 +50,10 @@ HOTKEYS (the game's own controls continue to work normally)
 ===========================================================
 
 General and Help:
-- F1: Speak all mod keybindings
+- F2: Open in-game Mod Settings (adjust navigation beacon volume and
+  rebind all mod hotkeys; saved to siralim_access_config.ini in the
+  game folder)
+- F1: Speak all current mod keybindings
 - F12: Toggle debug logging (writes accessibility_proxy.log in the
   game folder)
 

@@ -2506,3 +2506,94 @@ static inline std::string FormatBattleTargetHeader(
 
     return out;
 }
+
+// ============================================================
+// Game Macro Token Validation & Resolved-Macro Speech Cleaning
+// ============================================================
+
+// Validate a bare game token (e.g. "CONDNAME_DEBUFF_CURSED", "ACTION_attacks",
+// "RACE_Diabolic Horde", "L_EMPTY_STAT_SLOT") before passing to lcz() or process_all_macros().
+static inline bool IsValidGameTokenKey(const char* tok, size_t len) {
+    if (!tok || len == 0 || len > 46) return false;
+    bool hasAlphaNum = false;
+    for (size_t i = 0; i < len; ++i) {
+        char c = tok[i];
+        bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                  (c >= '0' && c <= '9') || c == '_' || c == ' ' || c == '-' || c == '\'';
+        if (!ok) return false;
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))
+            hasAlphaNum = true;
+    }
+    return hasAlphaNum;
+}
+
+// Clean a raw string returned by gml_Script_process_all_macros / process_complex_macros / lcz
+// for a single resolved token (e.g. "[#ff5555][stat_b_cursed] 诅咒[c_white]" -> "诅咒",
+// "[c_gold][stat_atk] 攻击[c_white]" -> "攻击", "[resource_brimstone] 硫磺" -> "硫磺").
+// Strips [...] and <...> Scribble tags WITHOUT expanding inline icon tags so the game's own
+// localized label right after the icon is never duplicated. Rejects unexpanded/error outputs.
+static inline std::string CleanResolvedMacroText(const char* raw) {
+    if (!raw || !raw[0]) return std::string();
+    std::string s(raw);
+    if (s == "undefined" || s == "0") return std::string();
+    if (s.rfind("ERROR_LANG_", 0) == 0) return std::string();
+    if (s.find('{') != std::string::npos) return std::string();
+
+    std::string out;
+    out.reserve(s.size());
+    const char* p = s.c_str();
+    while (*p) {
+        if (*p == '[') {
+            const char* close = strchr(p, ']');
+            if (close && (close - p) < 48) {
+                p = close + 1;
+                continue;
+            }
+        }
+        if (*p == '<') {
+            const char* close = strchr(p, '>');
+            if (close && (close - p) < 12) {
+                p = close + 1;
+                continue;
+            }
+        }
+        if (*p == '\\' && p[1] == 'n') {
+            p += 2;
+            while (*p == '\\' && p[1] == 'n') p += 2;
+            if (!out.empty() && out.back() != ' ' && out.back() != ',') {
+                char prev = out.back();
+                if (prev == '.' || prev == '!' || prev == '?' || prev == ':' || prev == ';')
+                    out.push_back(' ');
+                else
+                    out += ", ";
+            }
+            continue;
+        }
+        if (*p == '\n' || *p == '\r') {
+            if (*p == '\n') {
+                while (*p == '\n' || *p == '\r') p++;
+                if (!out.empty() && out.back() != ' ' && out.back() != ',') {
+                    char prev = out.back();
+                    if (prev == '.' || prev == '!' || prev == '?' || prev == ':' || prev == ';')
+                        out.push_back(' ');
+                    else
+                        out += ", ";
+                }
+            } else {
+                p++;
+            }
+            continue;
+        }
+        if (*p == ' ' || *p == '\t') {
+            if (!out.empty() && out.back() != ' ') out.push_back(' ');
+            p++;
+            continue;
+        }
+        out.push_back(*p++);
+    }
+    while (!out.empty() && (out.back() == ' ' || out.back() == '\t')) out.pop_back();
+    size_t start = 0;
+    while (start < out.size() && (out[start] == ' ' || out[start] == '\t')) start++;
+    if (start > 0) out.erase(0, start);
+    return out;
+}

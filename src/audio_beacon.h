@@ -17,6 +17,9 @@ static volatile double g_beaconPanL = 0.5;         // 0.0-1.0
 static volatile double g_beaconPanR = 0.5;         // 0.0-1.0
 static volatile int g_beaconIntervalMs = 400;      // ms between beeps
 static volatile bool g_beaconRunning = false;
+static volatile int g_beaconVolume = 50;           // 0..100 (0 = muted, 50 = 14000 amplitude, 100 = 28000)
+static volatile bool g_beaconPreviewRequested = false;
+static volatile int g_beaconPreviewVol = 50;
 
 // Target position for beacon (real POI destination — owns arrival & distance tempo)
 static volatile double g_beaconTargetX = 0.0;
@@ -58,8 +61,33 @@ static HWAVEOUT g_hWaveOut = NULL;
 static WAVEHDR g_waveHdr = {};
 static HANDLE g_beaconThread = NULL;
 
-static void GenerateBeepBuffer(double freq, double panLeft, double panRight) {
-    double amplitude = 14000.0;  // ~43% of max 16-bit (comfortable volume)
+// Convert user beacon volume percent (0..100) to 16-bit PCM amplitude.
+// 0% = muted (0.0), 50% = original default (14000.0), 100% = max comfortable peak (28000.0).
+static inline double BeaconAmplitudeFromPercent(int pct) {
+    if (pct <= 0) return 0.0;
+    if (pct > 100) pct = 100;
+    return (pct / 100.0) * 28000.0;
+}
+
+static inline void SetBeaconVolume(int pct) {
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    g_beaconVolume = pct;
+}
+
+static inline int GetBeaconVolume() {
+    return g_beaconVolume;
+}
+
+// Request a single short centered preview beep on the beacon thread (safe to call from main thread).
+static inline void RequestBeaconPreviewBeep(int pct) {
+    if (pct <= 0) return;
+    if (pct > 100) pct = 100;
+    g_beaconPreviewVol = pct;
+    g_beaconPreviewRequested = true;
+}
+
+static void GenerateBeepBuffer(double freq, double panLeft, double panRight, double amplitude) {
     int fadeFrames = BEACON_SAMPLE_RATE / 100;  // 10ms fade
     for (int i = 0; i < BEACON_SAMPLES; i++) {
         double t = (double)i / BEACON_SAMPLE_RATE;
@@ -106,15 +134,33 @@ static void PlayBeepBuffer() {
 static DWORD WINAPI BeaconThreadProc(LPVOID param) {
     LogMsg("Beacon thread started");
     while (g_beaconRunning) {
-        if (g_beaconActive) {
-            GenerateBeepBuffer(g_beaconFreq, g_beaconPanL, g_beaconPanR);
-            PlayBeepBuffer();
+        if (g_beaconPreviewRequested) {
+            g_beaconPreviewRequested = false;
+            double amp = BeaconAmplitudeFromPercent(g_beaconPreviewVol);
+            if (amp > 0.0) {
+                GenerateBeepBuffer(500.0, 0.7, 0.7, amp);
+                PlayBeepBuffer();
+            }
+            Sleep(90);
+            continue;
         }
-        // Sleep for the current interval
-        int sleepMs = g_beaconIntervalMs;
-        if (sleepMs < 100) sleepMs = 100;
-        if (sleepMs > 1000) sleepMs = 1000;
-        Sleep(sleepMs);
+        if (g_beaconActive) {
+            double amp = BeaconAmplitudeFromPercent(g_beaconVolume);
+            if (amp > 0.0) {
+                GenerateBeepBuffer(g_beaconFreq, g_beaconPanL, g_beaconPanR, amp);
+                PlayBeepBuffer();
+            }
+            // Sleep in small slices so stopping or preview requests respond immediately
+            int sleepMs = g_beaconIntervalMs;
+            if (sleepMs < 100) sleepMs = 100;
+            if (sleepMs > 1000) sleepMs = 1000;
+            for (int elapsed = 0; elapsed < sleepMs && g_beaconRunning && !g_beaconPreviewRequested; elapsed += 25) {
+                int step = (sleepMs - elapsed < 25) ? (sleepMs - elapsed) : 25;
+                Sleep(step);
+            }
+        } else {
+            Sleep(25);
+        }
     }
     // Cleanup
     if (g_hWaveOut) {
