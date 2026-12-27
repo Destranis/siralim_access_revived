@@ -14,7 +14,8 @@ walls. The beacon plays only while you are navigating; there are no other sounds
 2. Close the game and run the installer. It finds your Siralim Ultimate folder through Steam.
 3. Start NVDA, then launch the game. You will hear "Siralim accessibility mod version … loaded".
 
-To update, run the newest installer; it replaces the old version in place. To uninstall, use
+To update, run the installer again: on every start it checks GitHub for the newest version, tells you
+whether you need to update, and offers to download and install it. To uninstall, use
 Windows Settings, Apps, Installed apps, "Siralim Ultimate Accessibility Mod".
 
 Prefer a manual install? Each release also has a zip. Copy `version.dll`, `Tolk.dll` and

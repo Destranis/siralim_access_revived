@@ -27,8 +27,10 @@ Easiest: the installer
 3. Start NVDA first, then launch Siralim Ultimate through Steam.
    You should hear "Siralim accessibility mod version ... loaded".
 
-To update later, download and run the newest installer; it installs
-over the old version in place.
+To update later, just run any copy of the installer you have. Each
+time it starts, it checks online for the newest version, tells you
+whether your mod needs updating, and asks before installing. If a
+newer version exists, it offers to download and start it for you.
 
 Manual install (zip)
 1. Copy these 3 files from the zip into your Siralim Ultimate game
