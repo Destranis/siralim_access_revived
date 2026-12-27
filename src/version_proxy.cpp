@@ -1500,6 +1500,7 @@ static GM_BuiltinFunc g_fn_instance_find = NULL;
 static GM_BuiltinFunc g_fn_instance_number = NULL;
 static GM_BuiltinFunc g_fn_instance_exists = NULL;
 static GM_BuiltinFunc g_fn_object_get_name = NULL;
+static GM_BuiltinFunc g_fn_object_is_ancestor = NULL;
 static GM_BuiltinFunc g_fn_room_get_name = NULL;
 static GM_BuiltinFunc g_fn_ds_map_find_value = NULL;
 static GM_BuiltinFunc g_fn_ds_list_size = NULL;
@@ -1994,6 +1995,8 @@ static int g_objIdx_castledebris = -1;
 static int g_objIdx_decoration = -1;
 static int g_objIdx_debris = -1;
 static int g_objIdx_npc = -1;
+static int g_objIdx_npc_ngp = -1;
+static int g_objIdx_divinationcandle = -1;
 static int g_objIdx_creature = -1;  // obj_creature — party/enemy creatures in battle
 
 // Player position (updated every 3 frames during PROBE_ACTIVE)
@@ -15595,6 +15598,50 @@ static CInstance* ResolveInstancePtr(CInstance* self, CInstance* other, int idOr
 #include "poi_audio.h"
 #include "navigation_grid.h"
 
+// Returns true if objIdx is an overworld/castle/realm prop, NPC, or POI rather than a UI screen.
+// Verified across all 1,160 objects in SiralimUltimate.exe: zero UI menus inherit from these world
+// parents, whereas props like obj_divinationcandle (child of obj_castledebris -> obj_debris) carry
+// persistent cursor fields (itemSelected/pageSelected) to remember last state across menu opens.
+static bool IsWorldPropObject(CInstance* self, CInstance* other, int objIdx, const char* objName) {
+    if (objIdx < 0) return false;
+    if (objIdx == g_objIdx_divinationcandle || objIdx == g_objIdx_debris ||
+        objIdx == g_objIdx_castledebris || objIdx == g_objIdx_decoration ||
+        objIdx == g_objIdx_interact || objIdx == g_objIdx_npc ||
+        objIdx == g_objIdx_npc_ngp || objIdx == g_objIdx_wall ||
+        objIdx == g_objIdx_ground || objIdx == g_objIdx_player ||
+        objIdx == g_objIdx_creature || objIdx == g_objIdx_collision) {
+        return true;
+    }
+    if (objName && strcmp(objName, "obj_divinationcandle") == 0) return true;
+    for (int i = 0; i < NUM_STATIC_POI_DEFS; i++) {
+        if (g_staticPoiDefs[i].objIndex == objIdx) return true;
+    }
+    for (int i = 0; i < g_npcTypeCount; i++) {
+        if (g_npcTypes[i].objIndex == objIdx) return true;
+    }
+    for (int i = 0; i < g_portalTypeCount; i++) {
+        if (g_portalTypes[i].objIndex == objIdx) return true;
+    }
+    if (g_fn_object_is_ancestor) {
+        const int worldParents[] = {
+            g_objIdx_debris, g_objIdx_castledebris, g_objIdx_decoration,
+            g_objIdx_interact, g_objIdx_npc, g_objIdx_npc_ngp, g_objIdx_wall
+        };
+        for (int p = 0; p < (int)(sizeof(worldParents) / sizeof(worldParents[0])); p++) {
+            int par = worldParents[p];
+            if (par < 0 || par == objIdx) continue;
+            RValue args[2];
+            MakeRealRValue(&args[0], (double)objIdx);
+            MakeRealRValue(&args[1], (double)par);
+            RValue res;
+            memset(&res, 0, sizeof(res));
+            g_fn_object_is_ancestor(res, self, other, 2, args);
+            if (RValueToDouble(res) > 0.5) return true;
+        }
+    }
+    return false;
+}
+
 // Player facing enum (obj_player.dir: 0=south, 2=north, 4=east, 6=west), -1 if unknown.
 static int PlayerFacingDeg() {
     if (g_objIdx_player < 0) return -1;
@@ -15968,6 +16015,7 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
             { 0x79088f0, &g_fn_instance_number,             "instance_number" },
             { 0x7908570, &g_fn_instance_exists,             "instance_exists" },
             { 0x7928620, &g_fn_object_get_name,             "object_get_name" },
+            { 0x7928a60, &g_fn_object_is_ancestor,          "object_is_ancestor" },
             { 0x792c4a0, &g_fn_room_get_name,               "room_get_name" },
             { 0x78fc7b0, &g_fn_ds_map_find_value,           "ds_map_find_value" },
             { 0x78fb3a0, &g_fn_ds_list_size,                "ds_list_size" },
@@ -16270,6 +16318,8 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
             else if (strcmp(n, "obj_decoration") == 0) g_objIdx_decoration = objIdx;
             else if (strcmp(n, "obj_debris") == 0) g_objIdx_debris = objIdx;
             else if (strcmp(n, "obj_npc") == 0) g_objIdx_npc = objIdx;
+            else if (strcmp(n, "obj_npc_ngp") == 0) g_objIdx_npc_ngp = objIdx;
+            else if (strcmp(n, "obj_divinationcandle") == 0) g_objIdx_divinationcandle = objIdx;
             else if (strcmp(n, "obj_creature") == 0) g_objIdx_creature = objIdx;
             else if (strcmp(n, "obj_realmselector") == 0) g_objIdx_realmselector = objIdx;
             // POI object resolution (NPCs, chests, shrines, portals, breakables)
@@ -17850,7 +17900,8 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
                     const char* foundSelVar = NULL;
                     bool isMessageObj = (objName && (strcmp(objName, "obj_message") == 0 || strcmp(objName, "obj_battlemessage") == 0));
                     bool isInputObj   = (objName && (strcmp(objName, "obj_input_text") == 0 || strcmp(objName, "obj_input_big") == 0 || strcmp(objName, "obj_input") == 0));
-                    if (instId > 0 && !isMessageObj && !isInputObj) {
+                    bool isWorldProp  = IsWorldPropObject(self, other, objIdx, objName);
+                    if (instId > 0 && !isMessageObj && !isInputObj && !isWorldProp) {
                         for (int sv = 0; sv < numSelCandidates && !foundSelVar; sv++) {
                             if (InstanceVarExists(self, other, instId, selVarCandidates[sv])) {
                                 foundSelVar = selVarCandidates[sv];
@@ -18101,16 +18152,13 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
 
                         // 2. Check for message/dialog object (has "msg" or "message")
                         // Never adopt overworld/realm world props (e.g. obj_godaltar, obj_Control,
-                        // obj_quest, or any interactive POI in g_staticPoiDefs) as active dialog boxes —
+                        // obj_quest, or any interactive POI / world ancestor) as active dialog boxes —
                         // they stay alive in the room and carry static .msg flavor text that would fire
                         // as phantom dialog after every battle.
-                        bool isWorldProp = (objIdx == g_objIdx_quest || objIdx == g_objIdx_Control ||
-                                            (objName && strcmp(objName, "obj_godaltar") == 0));
-                        for (int pi = 0; !isWorldProp && pi < NUM_STATIC_POI_DEFS; pi++) {
-                            if (g_staticPoiDefs[pi].objIndex == objIdx) isWorldProp = true;
-                        }
+                        bool isWorldDialogProp = (isWorldProp || objIdx == g_objIdx_quest || objIdx == g_objIdx_Control ||
+                                                  (objName && strcmp(objName, "obj_godaltar") == 0));
                         const char* msgText = NULL;
-                        if (!isWorldProp) {
+                        if (!isWorldDialogProp) {
                             msgText = ReadInstanceString(self, other, instId, "msg");
                             if (!msgText || !msgText[0]) msgText = ReadInstanceString(self, other, instId, "message");
                             if (!msgText || !msgText[0]) msgText = ReadInstanceString(self, other, instId, "piece");

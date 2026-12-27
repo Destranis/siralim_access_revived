@@ -16,9 +16,8 @@ Press F1 in-game to hear all mod keys. The README installed next to the mod has 
 
 ## What's new
 
-- The mod now speaks through **Prism** instead of Tolk. Besides NVDA it supports ZDSR, JAWS and other
-  screen readers, and it uses a Windows voice when no screen reader is running. You can start, close
-  or change your screen reader while the game is running. Messages are also sent to a braille display.
-- The installer now installs `prism.dll` and removes the old `Tolk.dll` and
-  `nvdaControllerClient64.dll` from the game folder.
-- Thanks to mojsior for this contribution.
+- **Fixed Divination Candle `"Item 1"` loop:** Completing the Divination Candles project no longer causes the mod to lock onto the Divination Candle world object and repeat `"Item 1"` whenever you walk up or down. The legacy menu detector now excludes all world props, NPCs, decorations, and POIs via GameMaker's object hierarchy (`object_is_ancestor`).
+- **Full-game realm object audit (+56 navigable objects, 351 total):** Added every previously missing genuine interactive object across Realms, Nether Portal sub-rooms, and Boss rooms, all localized across all 15 supported languages:
+  - **Realm & quest/buff objects:** Divination Candle (Shrine), Knight, Grimoire Page, Sorcery Bookshelf, Meteor, Small Shipwreck, Orange/Pink/Yellow Tree Fruit, and Dungeon Well.
+  - **Boss-room story & final boss objects:** King of Nex, Damaos, and Hebron.
+  - **Nether Portal sub-rooms:** All 43 Nether sub-room NPCs, tavern cats (Arya, Bud, Rudy, Sami), Fortune Teller, Miser, Kejal, Pristine/Gore/Forgotten/Final/Gauntlet/Random/Valve Chests, Pandemonium Statue, Valves, Nether Debris, and lootable tavern Vases.

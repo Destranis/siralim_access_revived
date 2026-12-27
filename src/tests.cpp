@@ -16,6 +16,11 @@
 #include "god_data.h"
 #include "realm_format.h"
 
+namespace realm_obj_test {
+enum POICategory { CAT_NPC = 0, CAT_CHEST, CAT_SHRINE, CAT_PORTAL, CAT_BREAKABLE, CAT_OBJECT, CAT_COUNT };
+#include "realm_objects.h"
+}
+
 // ============================================================
 // Test framework (minimal, no dependencies)
 // ============================================================
@@ -3762,6 +3767,69 @@ TEST(batch8_helpers) {
 // 15-Language Mod Localization (mod_i18n) tests
 // ============================================================
 
+TEST(realm_objects_integrity_and_i18n_coverage) {
+    using namespace realm_obj_test;
+    ASSERT(NUM_STATIC_POI_DEFS >= 351);
+
+    // Every entry must have non-empty objName & displayName, no duplicates, and valid category
+    bool hasDivinationCandle = false, hasMeteor = false, hasKingOfNex = false;
+    bool hasNetherChest1 = false, hasNetherValve = false, hasCatArya = false;
+    bool hasPandShrine = false, hasWellDungeon = false, hasBookshelfSorcery = false;
+    for (int i = 0; i < NUM_STATIC_POI_DEFS; i++) {
+        ASSERT_NOT_NULL(g_staticPoiDefs[i].objName);
+        ASSERT(g_staticPoiDefs[i].objName[0] != '\0');
+        ASSERT_NOT_NULL(g_staticPoiDefs[i].displayName);
+        ASSERT(g_staticPoiDefs[i].displayName[0] != '\0');
+        ASSERT(g_staticPoiDefs[i].category >= CAT_NPC && g_staticPoiDefs[i].category < CAT_COUNT);
+        for (int j = i + 1; j < NUM_STATIC_POI_DEFS; j++) {
+            ASSERT(strcmp(g_staticPoiDefs[i].objName, g_staticPoiDefs[j].objName) != 0);
+        }
+        if (strcmp(g_staticPoiDefs[i].objName, "obj_divinationcandle") == 0) {
+            ASSERT_INT_EQ((int)g_staticPoiDefs[i].category, (int)CAT_SHRINE);
+            hasDivinationCandle = true;
+        }
+        if (strcmp(g_staticPoiDefs[i].objName, "obj_meteor") == 0) hasMeteor = true;
+        if (strcmp(g_staticPoiDefs[i].objName, "obj_kingofnex") == 0) hasKingOfNex = true;
+        if (strcmp(g_staticPoiDefs[i].objName, "obj_nether_chest1") == 0) hasNetherChest1 = true;
+        if (strcmp(g_staticPoiDefs[i].objName, "obj_nether_valve") == 0) hasNetherValve = true;
+        if (strcmp(g_staticPoiDefs[i].objName, "obj_cat_arya") == 0) hasCatArya = true;
+        if (strcmp(g_staticPoiDefs[i].objName, "obj_nether_pandshrine") == 0) hasPandShrine = true;
+        if (strcmp(g_staticPoiDefs[i].objName, "obj_well_dungeon") == 0) hasWellDungeon = true;
+        if (strcmp(g_staticPoiDefs[i].objName, "obj_bookshelf_sorcery") == 0) hasBookshelfSorcery = true;
+
+        // Every displayName must exist in kRealmObjTranslations or kNpcTranslations
+        bool foundI18n = false;
+        for (int k = 0; k < kRealmObjTranslationCount; k++) {
+            if (ModAsciiEqI(kRealmObjTranslations[k].keyEn, g_staticPoiDefs[i].displayName)) {
+                foundI18n = true;
+                break;
+            }
+        }
+        for (int k = 0; !foundI18n && k < kNpcTranslationCount; k++) {
+            if (ModAsciiEqI(kNpcTranslations[k].keyEn, g_staticPoiDefs[i].displayName)) {
+                foundI18n = true;
+                break;
+            }
+        }
+        ASSERT(foundI18n);
+    }
+    ASSERT(hasDivinationCandle);
+    ASSERT(hasMeteor);
+    ASSERT(hasKingOfNex);
+    ASSERT(hasNetherChest1);
+    ASSERT(hasNetherValve);
+    ASSERT(hasCatArya);
+    ASSERT(hasPandShrine);
+    ASSERT(hasWellDungeon);
+    ASSERT(hasBookshelfSorcery);
+
+    SetModLanguageByCode("de");
+    ASSERT_STR_EQ(TrRealmObject("Divination Candle"), "Wahrsagekerze");
+    ASSERT_STR_EQ(TrRealmObject("King of Nex"), "K\xc3\xb6nig von Nex");
+    ASSERT_STR_EQ(TrRealmObject("Pristine Chest"), "Makellose Truhe");
+    SetModLanguageByCode("en");
+}
+
 TEST(mod_i18n_all_tables_complete_15_langs) {
     ASSERT_INT_EQ(MOD_LANG_COUNT, 15);
     ASSERT(MSTR_COUNT >= 500);
@@ -4347,6 +4415,7 @@ int main() {
     RUN_TEST(batch8_helpers);
 
     printf("\n[15-Language Mod Localization (mod_i18n)]\n");
+    RUN_TEST(realm_objects_integrity_and_i18n_coverage);
     RUN_TEST(mod_i18n_all_tables_complete_15_langs);
     RUN_TEST(mod_i18n_language_switching_and_lookups);
     RUN_TEST(mod_i18n_localized_realm_format_helpers);
