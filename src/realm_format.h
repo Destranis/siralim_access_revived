@@ -7,6 +7,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "mod_i18n.h"
 
 // Map (page, altsPerPage, altSelected, oldAlts) to the 1-based index into obj_realmselector.alts[].
 // Verified from obj_realmselector_Draw_64 (0x14743b22d..0x147443747) and KeyPress_83 (0x14744723e..0x14744731c):
@@ -39,23 +40,23 @@ static inline std::string FormatRealmSelectorChoice(
 {
     std::string out;
     if (announcePage && totalPages > 1 && page >= 1) {
-        out += "Page " + std::to_string(page) + " of " + std::to_string(totalPages) + ". ";
+        out += TrPageOf(page, totalPages) + ". ";
     }
     if (isRandom) {
-        out += "Random Realm, free";
+        out += Tr(MSTR_RS_RANDOM_FREE);
     } else {
-        out += !biomeName.empty() ? biomeName : ("Realm " + std::to_string(altSelected));
+        out += !biomeName.empty() ? biomeName : TrFmt(MSTR_RS_REALM_NUM, std::to_string(altSelected));
         if (!godName.empty()) {
-            out += ", God: " + godName;
+            out += ", " + TrFmt(MSTR_RS_GOD_LABEL, godName);
         }
         if (isStoryFixed) {
-            out += ", free";
+            out += ", " + std::string(Tr(MSTR_WORD_FREE));
         }
     }
     if (isStoryFixed) {
-        out += ", 1 of 1";
+        out += ", " + TrPosOf(1, 1);
     } else if (onPage > 1 && altSelected >= 1) {
-        out += ", " + std::to_string(altSelected) + " of " + std::to_string(onPage);
+        out += ", " + TrPosOf(altSelected, onPage);
     }
     return out;
 }
@@ -95,19 +96,11 @@ static inline std::vector<std::pair<std::string, int>> GroupRealmEffects(const s
 // Format grouped active temporary realm effects for speech (mirrors obj_minimap_Draw_64 stack display).
 static inline std::string FormatActiveRealmEffects(const std::vector<std::pair<std::string, int>>& grouped) {
     if (grouped.empty()) {
-        return "No active temporary realm effects.";
+        return Tr(MSTR_RE_NONE);
     }
-    int totalStacks = 0;
-    for (const auto& kv : grouped) totalStacks += kv.second;
-
-    std::string out;
-    if (grouped.size() == 1 && totalStacks == 1) {
-        out = "1 active realm effect: ";
-    } else if (grouped.size() == 1) {
-        out = "1 active realm effect: ";
-    } else {
-        out = std::to_string(grouped.size()) + " active realm effects: ";
-    }
+    std::string out = (grouped.size() == 1)
+        ? std::string(Tr(MSTR_RE_ONE))
+        : TrFmt(MSTR_RE_MANY, std::to_string(grouped.size()));
 
     for (size_t i = 0; i < grouped.size(); i++) {
         if (i > 0) out += ". ";
@@ -143,8 +136,19 @@ static inline bool IsConditionRealmBoostId(int boostId) {
     return boostId == 24 || boostId == 25 || boostId == 26;
 }
 
-// Returns true if a boost's localized name already describes a single-battle duration ("Next battle...").
+// Returns true if a boost's text describes a single-battle duration.
+// Checks all 12 language-independent [boost_*] sprite tags from ui.csv (L_RB_NAME_NEXT*)
+// as well as the English "next battle" / "next non-boss battle" fallback.
 static inline bool IsNextBattleBoostText(const std::string& name) {
+    static const char* const kNextBattleTags[] = {
+        "[boost_alwayscrit]", "[boost_alwaysdodge]", "[boost_infcharges]",
+        "[boost_lessdmg]",    "[boost_moredmg]",     "[boost_topoftl]",
+        "[boost_guaranteedchest]", "[boost_resistdebuffs]", "[boost_extraattack]",
+        "[boost_extracast]",  "[boost_lessgems]",    "[boost_killenemy]"
+    };
+    for (const char* tag : kNextBattleTags) {
+        if (name.find(tag) != std::string::npos) return true;
+    }
     // Case-insensitive substring check for "next battle" or "next non-boss battle"
     std::string lower;
     lower.reserve(name.size());
@@ -184,11 +188,11 @@ static inline std::vector<GroupedRealmEffectEntry> GroupRealmEffectEntries(const
 // and condition descriptions for Buff/Debuff/Minion boosts.
 static inline std::string FormatActiveRealmEffectsDetailed(const std::vector<GroupedRealmEffectEntry>& grouped) {
     if (grouped.empty()) {
-        return "No active temporary realm effects.";
+        return Tr(MSTR_RE_NONE);
     }
     std::string out = (grouped.size() == 1)
-        ? "1 active realm effect: "
-        : (std::to_string(grouped.size()) + " active realm effects: ");
+        ? std::string(Tr(MSTR_RE_ONE))
+        : TrFmt(MSTR_RE_MANY, std::to_string(grouped.size()));
 
     for (size_t i = 0; i < grouped.size(); i++) {
         if (i > 0) {
@@ -202,7 +206,7 @@ static inline std::string FormatActiveRealmEffectsDetailed(const std::vector<Gro
             item += " x" + std::to_string(g.count);
         }
         if (!g.nextBattleOnly) {
-            item += " (rest of this realm)";
+            item += Tr(MSTR_RE_REST_OF_REALM);
         }
         if (!g.description.empty()) {
             item += ": " + g.description;
@@ -227,19 +231,21 @@ static inline std::string FormatCreaturePersonality(
         while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '.' || s.back() == ',')) s.pop_back();
         return s;
     };
+    auto stripWord = [&](std::string& s, const std::string& w) {
+        if (w.empty()) return;
+        std::string p1 = " " + w;
+        std::string p2 = w + " ";
+        size_t pos;
+        while ((pos = s.find(p1)) != std::string::npos) s.erase(pos, p1.size());
+        while ((pos = s.find(p2)) != std::string::npos) s.erase(pos, p2.size());
+    };
     auto stripArrowWord = [&](std::string s) {
         s = trim(s);
-        // scr_PersonalityStatIncrease/Decrease includes [arrow_increase]/[arrow_decrease] tags that
-        // CleanTextForSpeech expands to "increased"/"decreased" -> strip those so we don't say
-        // "increases Intelligence increased growth to 40%".
-        static const char* const kNoise[] = { " increased", " decreased", "increased ", "decreased " };
-        for (const char* w : kNoise) {
-            size_t wl = strlen(w);
-            size_t pos;
-            while ((pos = s.find(w)) != std::string::npos) {
-                s.erase(pos, wl);
-            }
-        }
+        // Strip English and localized [arrow_increase]/[arrow_decrease] expansions
+        stripWord(s, "increased");
+        stripWord(s, "decreased");
+        stripWord(s, Tr(MSTR_WORD_INCREASED));
+        stripWord(s, Tr(MSTR_WORD_DECREASED));
         return trim(s);
     };
     std::string name = trim(persName);
@@ -247,17 +253,16 @@ static inline std::string FormatCreaturePersonality(
     std::string inc = stripArrowWord(incStat);
     std::string dec = stripArrowWord(decStat);
 
-    std::string out = "Personality: " + name;
     if (!inc.empty() && !dec.empty()) {
-        out += " (increases " + inc + " growth to 40%, decreases " + dec + " growth to 20%)";
-    } else if (!inc.empty()) {
-        out += " (increases " + inc + " growth to 40%)";
-    } else if (!dec.empty()) {
-        out += " (decreases " + dec + " growth to 20%)";
-    } else {
-        out += " (balanced, 30% growth to all stats)";
+        return TrFmt(MSTR_PERS_BOTH, name, inc, dec);
     }
-    return out;
+    if (!inc.empty()) {
+        return TrFmt(MSTR_PERS_INC, name, inc);
+    }
+    if (!dec.empty()) {
+        return TrFmt(MSTR_PERS_DEC, name, dec);
+    }
+    return TrFmt(MSTR_PERS_BALANCED, name);
 }
 
 // Format Main Menu -> Character -> Guild Reputation panel.
@@ -267,17 +272,12 @@ static inline std::string FormatGuildReputationPanel(
     const std::string& label,
     const long long reps[5])
 {
-    static const char* const kGuildNames[5] = {
-        "Chaos", "Death", "Life", "Nature", "Sorcery"
-    };
-    std::string out = label.empty() ? "Guild Reputation." : (label + ".");
+    std::string out = label.empty() ? std::string(Tr(MSTR_GUILD_REP_HDR)) : (label + ".");
     for (int i = 0; i < 5; i++) {
         long long r = reps[i] < 0 ? 0 : reps[i];
         long long rank = r / 1000;
         long long rem  = r % 1000;
-        out += " ";
-        out += kGuildNames[i];
-        out += " Rank " + std::to_string(rank) + ", " + std::to_string(rem) + " / 1000.";
+        out += " " + TrFmt(MSTR_GUILD_REP_ITEM, TrClassName(i), std::to_string(rank), std::to_string(rem));
     }
     return out;
 }
@@ -293,19 +293,18 @@ static inline std::string FormatAchievementSummaryPanel(
     bool isRecent,
     bool includePoints)
 {
-    std::string out = label.empty() ? "Achievements." : (label + ".");
+    std::string out = label.empty() ? std::string(Tr(MSTR_ACH_HDR)) : (label + ".");
     if (isRecent) {
         if (done <= 0) {
-            out += " None earned yet.";
+            out += " " + std::string(Tr(MSTR_ACH_NONE_EARNED));
         } else {
-            out += " " + std::to_string(done) + " earned.";
+            out += " " + TrFmt(MSTR_ACH_N_EARNED, std::to_string(done));
         }
         return out;
     }
     if (total > 0) {
         int pct = (done * 100) / total;
-        out += " " + std::to_string(done) + " of " + std::to_string(total) +
-               " (" + std::to_string(pct) + "%).";
+        out += " " + TrPosOf(done, total) + " (" + std::to_string(pct) + "%).";
     }
     if (includePoints && maxPoints > 0) {
         int ptPct = (points * 100) / maxPoints;
@@ -315,8 +314,9 @@ static inline std::string FormatAchievementSummaryPanel(
         } else {
             snprintf(pietyBuf, sizeof(pietyBuf), "%.1f", (double)points / 10.0);
         }
-        out += " Achievement Points: " + std::to_string(points) + " of " + std::to_string(maxPoints) +
-               " (" + std::to_string(ptPct) + "%), Piety Bonus: +" + std::string(pietyBuf) + "%.";
+        out += " " + TrFmt(MSTR_ACH_POINTS_PIETY,
+            std::to_string(points), std::to_string(maxPoints),
+            std::to_string(ptPct), std::string(pietyBuf));
     }
     return out;
 }
@@ -330,16 +330,16 @@ static inline std::string FormatAchievementEntry(
     long long goal,
     bool done)
 {
-    std::string out = name.empty() ? "Achievement" : name;
+    std::string out = name.empty() ? std::string(Tr(MSTR_ACH_FALLBACK)) : name;
     if (done) {
-        out += ", Completed";
+        out += ", " + std::string(Tr(MSTR_ACH_COMPLETED));
     } else if (goal > 1) {
-        out += ", " + std::to_string(cur) + " of " + std::to_string(goal);
+        out += ", " + TrFmt(MSTR_NAV_POS_OF, std::to_string(cur), std::to_string(goal));
     } else {
-        out += ", Not completed";
+        out += ", " + std::string(Tr(MSTR_ACH_NOT_COMPLETED));
     }
     if (rewardPts > 0) {
-        out += ", " + std::to_string(rewardPts) + (rewardPts == 1 ? " point" : " points");
+        out += ", " + std::to_string(rewardPts) + " " + TrPlural(rewardPts, MSTR_POINT_ONE, MSTR_POINT_MANY);
     }
     out += ".";
     if (!desc.empty()) {
@@ -355,19 +355,17 @@ static inline std::string FormatMasteryRankText(
     int kills)
 {
     int k = kills < 0 ? 0 : kills;
-    std::string out = raceName.empty() ? "Race" : raceName;
+    std::string nm = raceName.empty() ? std::string(Tr(MSTR_RACE_FALLBACK)) : raceName;
     if (k >= 50) {
-        out += ", Mastered, " + std::to_string(k) + " kills.";
-    } else {
-        int rank = 1;
-        if (k >= 40) rank = 5;
-        else if (k >= 30) rank = 4;
-        else if (k >= 20) rank = 3;
-        else if (k >= 10) rank = 2;
-        out += ", Mastery Rank " + std::to_string(rank) + ", " + std::to_string(k) +
-               (k == 1 ? " kill." : " kills.");
+        return TrFmt(MSTR_MASTERY_MASTERED, nm, std::to_string(k));
     }
-    return out;
+    int rank = 1;
+    if (k >= 40) rank = 5;
+    else if (k >= 30) rank = 4;
+    else if (k >= 20) rank = 3;
+    else if (k >= 10) rank = 2;
+    return TrFmt(k == 1 ? MSTR_MASTERY_RANK_1 : MSTR_MASTERY_RANK_N,
+                 nm, std::to_string(rank), std::to_string(k));
 }
 
 // Convert H:MM:SS play time string (from scr_GetPlayTimeAsString) into an hours/minutes summary
@@ -392,14 +390,14 @@ static inline std::string FormatPlayTimeWithoutSeconds(const std::string& playTi
     if (count < 2) return playTime;
     int hours = (count == 3) ? parts[0] : 0;
     int mins  = (count == 3) ? parts[1] : parts[0];
-    if (hours == 0 && mins == 0) return "less than 1 minute";
+    if (hours == 0 && mins == 0) return Tr(MSTR_TIME_LESS_MIN);
     std::string out;
     if (hours > 0) {
-        out += std::to_string(hours) + (hours == 1 ? " hour" : " hours");
+        out += std::to_string(hours) + " " + TrPlural(hours, MSTR_HOUR_ONE, MSTR_HOUR_MANY);
     }
     if (mins > 0) {
         if (!out.empty()) out += " ";
-        out += std::to_string(mins) + (mins == 1 ? " minute" : " minutes");
+        out += std::to_string(mins) + " " + TrPlural(mins, MSTR_MIN_ONE, MSTR_MIN_MANY);
     }
     return out;
 }
@@ -412,12 +410,12 @@ static inline std::string FormatShopItemReadout(
     const std::string& description,
     const std::string& extraTrait)
 {
-    std::string out = itemName.empty() ? "Item" : itemName;
+    std::string out = itemName.empty() ? std::string(Tr(MSTR_SHOP_ITEM_FB)) : itemName;
     if (!costStr.empty() && costStr != "0") {
-        out += ". Cost: " + costStr;
-        if (!currencyName.empty()) out += " " + currencyName;
+        std::string price = currencyName.empty() ? costStr : (costStr + " " + currencyName);
+        out += ". " + TrFmt(MSTR_COST_LABEL, price);
     } else if (costStr == "0") {
-        out += ". Free";
+        out += ". " + std::string(Tr(MSTR_WORD_FREE_CAP));
     }
     if (!description.empty()) {
         if (!out.empty() && out.back() != '.' && out.back() != '!' && out.back() != '?') out += ".";
@@ -441,15 +439,15 @@ static inline std::string FormatNotebookLine(
 {
     std::string out;
     if (noteText.empty()) {
-        out = includeWriteHint ? "Blank. Press E to write. " : "Blank. ";
+        out = includeWriteHint ? Tr(MSTR_NB_BLANK_HINT) : Tr(MSTR_NB_BLANK);
     } else {
         out = noteText;
         if (out.back() != '.' && out.back() != '!' && out.back() != '?') out += ".";
         out += " ";
     }
-    out += "Line " + std::to_string(lineNum) + " of " + std::to_string(perPage);
+    out += TrFmt(MSTR_NB_LINE_OF, std::to_string(lineNum), std::to_string(perPage));
     if (totalPages > 0 && pageNum > 0) {
-        out += ", page " + std::to_string(pageNum) + " of " + std::to_string(totalPages);
+        out += TrFmt(MSTR_NB_PAGE_OF, std::to_string(pageNum), std::to_string(totalPages));
     }
     return out;
 }
@@ -499,11 +497,12 @@ static inline std::string NormalizeOptionLabel(const std::string& s) {
 static inline std::string FormatOptionOnOff(
     double val,
     bool inverted,
-    const std::string& onLabel = "On",
-    const std::string& offLabel = "Off")
+    const std::string& onLabel = "",
+    const std::string& offLabel = "")
 {
     bool isOn = inverted ? (val == 0.0) : (val != 0.0);
-    return NormalizeOptionLabel(isOn ? onLabel : offLabel);
+    if (isOn)  return NormalizeOptionLabel(onLabel.empty()  ? std::string(Tr(MSTR_WORD_ON))  : onLabel);
+    return NormalizeOptionLabel(offLabel.empty() ? std::string(Tr(MSTR_WORD_OFF)) : offLabel);
 }
 
 // Format a percentage option value.
@@ -628,21 +627,21 @@ static inline std::string FormatScrKeyString(const std::string& raw) {
             if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
             return std::string(1, c);
         }
-        if (inner == "enter")      return "Enter";
-        if (inner == "ctrl")       return "Control";
-        if (inner == "alt")        return "Alt";
-        if (inner == "left")       return "Left Arrow";
-        if (inner == "up")         return "Up Arrow";
-        if (inner == "right")      return "Right Arrow";
-        if (inner == "down_arrow") return "Down Arrow";
-        if (inner == "down")       return "Down Arrow";
-        if (inner == "plus")       return "Plus";
-        if (inner == "minus")      return "Minus";
-        if (inner == "backslash")  return "Backslash";
-        if (inner == "sqbracketL") return "Left Bracket";
-        if (inner == "sqbracketR") return "Right Bracket";
-        if (inner == "comma")      return "Comma";
-        if (inner == "apos_tilde") return "Tilde";
+        if (inner == "enter")      return Tr(MSTR_KEY_ENTER);
+        if (inner == "ctrl")       return Tr(MSTR_KEY_CTRL);
+        if (inner == "alt")        return Tr(MSTR_KEY_ALT);
+        if (inner == "left")       return Tr(MSTR_KEY_LEFT);
+        if (inner == "up")         return Tr(MSTR_KEY_UP);
+        if (inner == "right")      return Tr(MSTR_KEY_RIGHT);
+        if (inner == "down_arrow") return Tr(MSTR_KEY_DOWN);
+        if (inner == "down")       return Tr(MSTR_KEY_DOWN);
+        if (inner == "plus")       return Tr(MSTR_KEY_PLUS);
+        if (inner == "minus")      return Tr(MSTR_KEY_MINUS);
+        if (inner == "backslash")  return Tr(MSTR_KEY_BACKSLASH);
+        if (inner == "sqbracketL") return Tr(MSTR_KEY_LBRACKET);
+        if (inner == "sqbracketR") return Tr(MSTR_KEY_RBRACKET);
+        if (inner == "comma")      return Tr(MSTR_KEY_COMMA);
+        if (inner == "apos_tilde") return Tr(MSTR_KEY_TILDE);
         return inner;
     }
     return s;
@@ -947,18 +946,18 @@ static inline std::string FormatVictorySummary(
     const std::vector<VictoryResourceGain>& res,
     bool applied)
 {
-    std::string out = applied ? "Rewards applied." : "Victory!";
+    std::string out = applied ? Tr(MSTR_VIC_APPLIED) : Tr(MSTR_VIC_VICTORY);
 
     if (applied) {
         std::string lvlups;
         for (const auto& c : crits) {
             if (c.curLvl > c.startLvl && c.startLvl > 0) {
                 if (!lvlups.empty()) lvlups += ", ";
-                lvlups += c.name + " reached level " + std::to_string(c.curLvl);
+                lvlups += TrFmt(MSTR_VIC_REACHED_LVL, c.name, std::to_string(c.curLvl));
             }
         }
         if (!lvlups.empty()) {
-            out += " Level up: " + lvlups + ".";
+            out += " " + TrFmt(MSTR_VIC_LEVEL_UP, lvlups);
         }
     }
 
@@ -977,12 +976,12 @@ static inline std::string FormatVictorySummary(
         xpCount++;
     }
     if (xpCount == 1) {
-        out += " Experience: " + minXp + ".";
+        out += " " + TrFmt(MSTR_VIC_EXP_ONE, minXp);
     } else if (xpCount > 1) {
         if (minXp == maxXp) {
-            out += " Experience: " + minXp + " each.";
+            out += " " + TrFmt(MSTR_VIC_EXP_EACH, minXp);
         } else {
-            out += " Experience: " + minXp + " to " + maxXp + ".";
+            out += " " + TrFmt(MSTR_VIC_EXP_RANGE, minXp, maxXp);
         }
     }
 
@@ -995,45 +994,42 @@ static inline std::string FormatVictorySummary(
         resList += r.name + " +" + g;
     }
     if (!resList.empty()) {
-        out += " Resources: " + resList + ".";
+        out += " " + TrFmt(MSTR_VIC_RESOURCES, resList);
     }
 
-    out += applied
-        ? " Press E to continue."
-        : " Press E to apply, or Up and Down to review.";
+    out += " ";
+    out += applied ? Tr(MSTR_VIC_PRESS_E) : Tr(MSTR_VIC_PRESS_E_REV);
     return out;
 }
 
 // Format a single creature's row on the Victory screen.
 static inline std::string FormatVictoryCreatureRow(const VictoryCreatureInfo& c) {
-    std::string out = c.name.empty() ? "Creature" : c.name;
-    out += ": Level " + std::to_string(c.curLvl > 0 ? c.curLvl : 1);
+    std::string out = c.name.empty() ? std::string(Tr(MSTR_WORD_CREATURE)) : c.name;
+    out += ": " + std::string(Tr(MSTR_WORD_LEVEL)) + " " + std::to_string(c.curLvl > 0 ? c.curLvl : 1);
     if (c.curLvl > c.startLvl && c.startLvl > 0) {
-        out += ", leveled up from " + std::to_string(c.startLvl);
+        out += TrFmt(MSTR_VIC_LEVELED_FROM, std::to_string(c.startLvl));
     }
     std::string xp = FormatRewardNumber(c.expGain);
     if (IsNonZeroReward(xp)) {
-        out += ", +" + xp + " experience";
+        out += TrFmt(MSTR_VIC_PLUS_EXP, xp);
     }
     if (!c.xpForLvl.empty() && IsNonZeroReward(c.xpForLvl)) {
         std::string into = FormatRewardNumber(c.xpIntoLvl);
         std::string need = FormatRewardNumber(c.xpForLvl);
-        out += ", " + into + " of " + need + " to next level";
+        out += TrFmt(MSTR_VIC_TO_NEXT_LVL, into, need);
     }
     return out;
 }
 
 // Format a single resource row on the Victory screen.
 static inline std::string FormatVictoryResourceRow(const VictoryResourceGain& r) {
-    std::string out = r.name.empty() ? "Resource" : r.name;
+    std::string nm = r.name.empty() ? std::string(Tr(MSTR_VIC_RES_FB)) : r.name;
     std::string g = FormatRewardNumber(r.gain);
     std::string t = FormatRewardNumber(r.total);
     if (IsNonZeroReward(g)) {
-        out += ": +" + g + ", total " + t;
-    } else {
-        out += ": total " + t;
+        return TrFmt(MSTR_VIC_RES_GAIN_TOT, nm, g, t);
     }
-    return out;
+    return TrFmt(MSTR_VIC_RES_TOT, nm, t);
 }
 
 // Format the one-shot alert spoken when rewards finish applying (fillticks >= 75).
@@ -1042,13 +1038,13 @@ static inline std::string FormatVictoryLevelUpAlert(const std::vector<VictoryCre
     for (const auto& c : crits) {
         if (c.curLvl > c.startLvl && c.startLvl > 0) {
             if (!lvlups.empty()) lvlups += ", ";
-            lvlups += c.name + " reached level " + std::to_string(c.curLvl);
+            lvlups += TrFmt(MSTR_VIC_REACHED_LVL, c.name, std::to_string(c.curLvl));
         }
     }
     if (!lvlups.empty()) {
-        return "Level up! " + lvlups + ". Press E to continue.";
+        return TrFmt(MSTR_VIC_LEVEL_UP_ALERT, lvlups);
     }
-    return "Rewards applied. Press E to continue.";
+    return Tr(MSTR_VIC_APPLIED_CONT);
 }
 
 // ============================================================
@@ -1113,14 +1109,14 @@ static inline TitleMenuStateInfo GetTitleMenuStateInfo(int state) {
 }
 
 // Format a save-slot entry in obj_titlemenu (`menuText3` / `menuTextCloudImport`).
-// Prepends "Slot N: " unless the entry already starts with "Slot " (case-insensitive).
+// Prepends localized "Slot N: " unless the entry already starts with "Slot " or the localized prefix.
 static inline std::string FormatTitleSaveSlotLabel(int slotNum, const std::string& rawSlotText) {
     size_t s = 0;
     while (s < rawSlotText.size() && (rawSlotText[s] == ' ' || rawSlotText[s] == '\t')) s++;
     size_t e = rawSlotText.size();
     while (e > s && (rawSlotText[e - 1] == ' ' || rawSlotText[e - 1] == '\t')) e--;
     std::string trimmed = (s < e) ? rawSlotText.substr(s, e - s) : std::string();
-    std::string prefix = "Slot " + std::to_string(slotNum);
+    std::string prefix = TrFmt(MSTR_SLOT_NUM, std::to_string(slotNum));
     if (trimmed.empty()) return prefix;
     if (trimmed.size() >= 5 &&
         (trimmed[0] == 'S' || trimmed[0] == 's') &&
@@ -1128,6 +1124,9 @@ static inline std::string FormatTitleSaveSlotLabel(int slotNum, const std::strin
         (trimmed[2] == 'O' || trimmed[2] == 'o') &&
         (trimmed[3] == 'T' || trimmed[3] == 't') &&
         trimmed[4] == ' ') {
+        return trimmed;
+    }
+    if (trimmed.size() >= prefix.size() && trimmed.compare(0, prefix.size(), prefix) == 0) {
         return trimmed;
     }
     return prefix + ": " + trimmed;
@@ -1165,14 +1164,14 @@ static inline std::vector<std::string> FormatCreditsSectionRows(const CreditsLab
 // Build the full auto-announced summary spoken when `obj_credits` opens.
 static inline std::string FormatCreditsSummary(const CreditsLabels& lbl) {
     auto rows = FormatCreditsSectionRows(lbl);
-    std::string out = "Credits.";
+    std::string out = Tr(MSTR_CREDITS_TITLE);
     for (const auto& r : rows) {
         if (r.empty()) continue;
         out += " " + r;
         char last = r.back();
         if (last != '.' && last != '!' && last != '?') out += ".";
     }
-    out += " Press E or Q to return, or Up and Down to review by section.";
+    out += " " + std::string(Tr(MSTR_CREDITS_HINT));
     return out;
 }
 
@@ -1251,21 +1250,21 @@ static inline std::string FormatSplashReadySummary(const std::string& rawLcz) {
     std::string src = rawLcz.empty() ? std::string(DefaultSplashControlsText()) : rawLcz;
     auto paras = SplitSplashParagraphs(src);
     if (paras.empty()) {
-        return "Loading complete. Press E to continue.";
+        return std::string(Tr(MSTR_SPLASH_COMPLETE)) + " " + std::string(Tr(MSTR_VIC_PRESS_E));
     }
     if (paras.size() == 1) {
-        std::string out = "Loading complete. " + paras[0];
+        std::string out = std::string(Tr(MSTR_SPLASH_COMPLETE)) + " " + paras[0];
         char last = out.back();
         if (last != '.' && last != '!' && last != '?') out += ".";
         return out;
     }
     std::string welcome = paras[0];
     std::string press   = paras[paras.size() - 2];
-    std::string out = "Loading complete. " + welcome;
+    std::string out = std::string(Tr(MSTR_SPLASH_COMPLETE)) + " " + welcome;
     if (out.back() != '.' && out.back() != '!' && out.back() != '?') out += ".";
     out += " " + press;
     if (out.back() != '.' && out.back() != '!' && out.back() != '?') out += ".";
-    out += " Press Down to read controls.";
+    out += " " + std::string(Tr(MSTR_SPLASH_READ_CTRL));
     return out;
 }
 
@@ -1290,7 +1289,7 @@ static inline std::string FormatSplashFullControls(const std::string& rawLcz) {
 // ============================================================
 
 static inline std::string FormatGateGodHeader(int keysCount) {
-    return "Gate of the Gods. Select a God to summon and fight. Keys: " + std::to_string(keysCount) + ".";
+    return TrFmt(MSTR_GATE_HDR, Tr(MSTR_WORD_GATE_OF_GODS), std::to_string(keysCount));
 }
 
 static inline std::string FormatGateGodEntry(
@@ -1302,9 +1301,9 @@ static inline std::string FormatGateGodEntry(
 {
     std::string out;
     if (includePage && totalPages > 1) {
-        out += "Page " + std::to_string(page) + " of " + std::to_string(totalPages) + ". ";
+        out += TrPageOf(page, totalPages) + ". ";
     }
-    out += godName.empty() ? "God" : godName;
+    out += godName.empty() ? std::string(Tr(MSTR_GOD_FB)) : godName;
     if (!traitDesc.empty()) {
         out += ". " + traitDesc;
     }
@@ -1312,98 +1311,105 @@ static inline std::string FormatGateGodEntry(
 }
 
 static inline std::string FormatGateDifficultyHeader(const std::string& godName, int maxDiff) {
-    std::string out = "Select a difficulty level";
-    if (!godName.empty()) out += " for " + godName;
-    out += ". Maximum difficulty: " + std::to_string(maxDiff > 0 ? maxDiff : 1) +
-           ". Difficulty levels past 10 do not yield more rewards. Use Left and Right to pick digit, Up and Down to adjust, E to summon.";
-    return out;
+    std::string forGod = godName.empty() ? std::string() : TrFmt(MSTR_FOR_NAME, godName);
+    return TrFmt(MSTR_GATE_DIFF_HDR, forGod, std::to_string(maxDiff > 0 ? maxDiff : 1));
 }
 
 static inline std::string FormatGateDifficultyDigit(int difficulty, int enemyLevel, int digitPos, int digitVal) {
-    std::string out = "Difficulty " + std::to_string(difficulty);
-    if (enemyLevel > 0) out += ", enemy level " + std::to_string(enemyLevel);
-    out += ", Digit " + std::to_string(digitPos) + ": " + std::to_string(digitVal);
-    return out;
+    std::string elvl = (enemyLevel > 0) ? TrFmt(MSTR_COMMA_ENEMY_LVL, std::to_string(enemyLevel)) : std::string();
+    return TrFmt(MSTR_GATE_DIFF_DIGIT,
+        std::to_string(difficulty), elvl, std::to_string(digitPos), std::to_string(digitVal));
 }
 
 static inline std::string FormatFameSummary(int curRank, const std::string& earnedFame, bool applied, bool rankGained) {
     std::string earned = FormatRewardNumber(earnedFame);
     if (!applied) {
-        return "Fame. Current Fame Rank: " + std::to_string(curRank) +
-               ". Fame Earned: " + earned + ". Press E to apply.";
+        return TrFmt(MSTR_FAME_BEFORE, std::to_string(curRank), earned);
     }
     if (rankGained) {
-        return "Fame Rank increased to " + std::to_string(curRank) + "! Press E to continue.";
+        return TrFmt(MSTR_FAME_RANK_UP, std::to_string(curRank));
     }
-    return "Fame applied. Current Fame Rank: " + std::to_string(curRank) + ". Press E to continue.";
+    return TrFmt(MSTR_FAME_APPLIED, std::to_string(curRank));
 }
 
 static inline std::string FormatKenoCell(
     int row, int col, const std::string& creatureName, bool selected, bool isWinning, int choicesLeft)
 {
-    std::string out = creatureName.empty() ? "Creature" : creatureName;
-    out += ", Row " + std::to_string(row) + ", Column " + std::to_string(col);
-    if (selected) out += ", selected";
-    if (isWinning) out += ", winning match";
+    std::string out = creatureName.empty() ? std::string(Tr(MSTR_WORD_CREATURE)) : creatureName;
+    out += ", " + TrFmt(MSTR_ROW_COL, std::to_string(row), std::to_string(col));
+    if (selected) out += Tr(MSTR_KENO_SELECTED);
+    if (isWinning) out += Tr(MSTR_KENO_WINNING);
     if (choicesLeft > 0) {
-        out += ". " + std::to_string(choicesLeft) + (choicesLeft == 1 ? " choice remaining." : " choices remaining.");
+        out += (choicesLeft == 1)
+            ? std::string(Tr(MSTR_CHOICES_REM_1))
+            : TrFmt(MSTR_CHOICES_REM_N, std::to_string(choicesLeft));
     }
     return out;
 }
 
 static inline std::string FormatKenoResult(int matches, long long notorietyWin, int chests) {
-    std::string out = "Keno complete. " + std::to_string(matches) + (matches == 1 ? " match" : " matches");
+    std::string out = (matches == 1)
+        ? std::string(Tr(MSTR_KENO_DONE_1))
+        : TrFmt(MSTR_KENO_DONE_N, std::to_string(matches));
     if (notorietyWin > 0 || chests > 0) {
-        out += "! You won ";
-        if (notorietyWin > 0) {
-            out += std::to_string(notorietyWin) + " Notoriety";
-            if (chests > 0) out += " and ";
+        std::string chestStr = (chests == 1)
+            ? std::string(Tr(MSTR_CHEST_ONE))
+            : TrFmt(MSTR_CHEST_MANY, std::to_string(chests));
+        if (notorietyWin > 0 && chests > 0) {
+            out += TrFmt(MSTR_KENO_WON_BOTH, std::to_string(notorietyWin), Tr(MSTR_RES_NOTORIETY), chestStr);
+        } else if (notorietyWin > 0) {
+            out += TrFmt(MSTR_KENO_WON_ONE, std::to_string(notorietyWin) + " " + std::string(Tr(MSTR_RES_NOTORIETY)));
+        } else {
+            out += TrFmt(MSTR_KENO_WON_ONE, chestStr);
         }
-        if (chests > 0) {
-            out += std::to_string(chests) + (chests == 1 ? " treasure chest" : " treasure chests");
-        }
-        out += ". Press E to collect your winnings.";
     } else {
-        out += ". Better luck next time! Press E to exit.";
+        out += Tr(MSTR_KENO_LOST);
     }
     return out;
 }
 
 static inline std::string FormatScratchCardCell(int row, int col, bool uncovered, int prizeVal, int choicesLeft) {
-    std::string out = "Row " + std::to_string(row) + ", Column " + std::to_string(col);
+    std::string out = TrFmt(MSTR_ROW_COL, std::to_string(row), std::to_string(col));
     if (uncovered) {
-        out += ", scratched: " + std::to_string(prizeVal);
+        out += TrFmt(MSTR_SCRATCH_OPEN, std::to_string(prizeVal));
     } else {
-        out += ", unscratched";
+        out += Tr(MSTR_SCRATCH_CLOSED);
     }
     if (choicesLeft > 0) {
-        out += ". " + std::to_string(choicesLeft) + (choicesLeft == 1 ? " choice left." : " choices left.");
+        if (GetModLanguageIndex() == 0) {
+            out += ". " + std::to_string(choicesLeft) + (choicesLeft == 1 ? " choice left." : " choices left.");
+        } else {
+            out += (choicesLeft == 1)
+                ? std::string(Tr(MSTR_CHOICES_REM_1))
+                : TrFmt(MSTR_CHOICES_REM_N, std::to_string(choicesLeft));
+        }
     }
     return out;
 }
 
 static inline std::string FormatBoardGameStatus(int spacePos, int turns, bool rolling, bool moving, int rolledDie) {
     if (moving && rolledDie > 0) {
-        return "You rolled a " + std::to_string(rolledDie) + "!";
+        return TrFmt(MSTR_BOARD_ROLLED, std::to_string(rolledDie));
     }
     if (rolling) {
-        return "Rolling die. Press E to throw.";
+        return Tr(MSTR_BOARD_ROLLING);
     }
     if (turns > 0) {
-        return "Space " + std::to_string(spacePos) + " of 24. " +
-               std::to_string(turns) + (turns == 1 ? " turn remaining. " : " turns remaining. ") +
-               "Press E to roll.";
+        return (turns == 1)
+            ? TrFmt(MSTR_BOARD_SPACE_1, std::to_string(spacePos))
+            : TrFmt(MSTR_BOARD_SPACE_N, std::to_string(spacePos), std::to_string(turns));
     }
-    return "Out of turns.";
+    return Tr(MSTR_BOARD_NO_TURNS);
 }
 
 static inline std::string FormatSlotMachineStatus(int spins, bool running, bool noMatch) {
-    if (running) return "Spinning.";
-    if (spins <= 0) return "Out of spins.";
+    if (running) return Tr(MSTR_SLOT_SPINNING);
+    if (spins <= 0) return Tr(MSTR_SLOT_NO_SPINS);
     std::string out;
-    if (noMatch) out = "No match. ";
-    out += "You have " + std::to_string(spins) + (spins == 1 ? " spin remaining. " : " spins remaining. ") +
-           "Press E to spin.";
+    if (noMatch) out = Tr(MSTR_SLOT_NO_MATCH);
+    out += (spins == 1)
+        ? std::string(Tr(MSTR_SLOT_SPINS_1))
+        : TrFmt(MSTR_SLOT_SPINS_N, std::to_string(spins));
     return out;
 }
 
@@ -1415,14 +1421,14 @@ static inline std::string FormatSlotMachineStatus(int spins, bool running, bool 
 // ============================================================
 
 static inline std::string FormatBattleTurboModeName(int turboMode) {
-    if (turboMode == 1) return "Turbo";
-    if (turboMode == 2) return "Ultra";
-    return "Off";
+    if (turboMode == 1) return Tr(MSTR_WORD_TURBO);
+    if (turboMode == 2) return Tr(MSTR_WORD_ULTRA);
+    return Tr(MSTR_WORD_OFF);
 }
 
 static inline std::string FormatBattleTurboModeChange(int turboMode, const std::string& localizedName = "") {
     std::string label = localizedName.empty() ? FormatBattleTurboModeName(turboMode) : localizedName;
-    return "Turbo Mode: " + label;
+    return TrFmt(MSTR_TURBO_MODE_LBL, label);
 }
 
 static inline std::string FormatPartyCreatureSummary(
@@ -1434,12 +1440,12 @@ static inline std::string FormatPartyCreatureSummary(
     bool selectedToSwap = false)
 {
     std::string out;
-    if (slot > 0) out += "Slot " + std::to_string(slot) + ": ";
-    out += name.empty() ? "Creature" : name;
-    if (level > 0) out += ", Level " + std::to_string(level);
+    if (slot > 0) out += TrFmt(MSTR_SLOT_NUM, std::to_string(slot)) + ": ";
+    out += name.empty() ? std::string(Tr(MSTR_WORD_CREATURE)) : name;
+    if (level > 0) out += ", " + std::string(Tr(MSTR_WORD_LEVEL)) + " " + std::to_string(level);
     if (!cls.empty()) out += ", " + cls;
     if (!race.empty()) out += ", " + race;
-    if (selectedToSwap) out += ", selected to swap";
+    if (selectedToSwap) out += Tr(MSTR_SELECTED_SWAP);
     return out;
 }
 
@@ -1450,18 +1456,17 @@ static inline std::string FormatReorderHeader(
 {
     std::string prompt = promptText;
     if (prompt.empty()) {
-        prompt = swapping ? "Choose a creature to swap it with."
-                          : "Choose the creature whose position you want to change.";
+        prompt = swapping ? Tr(MSTR_REORDER_SWAP_P) : Tr(MSTR_REORDER_PICK_P);
     }
     if (swapping && !pickedName.empty()) {
-        return "Selected: " + pickedName + ". " + prompt;
+        return TrFmt(MSTR_SELECTED_COLON, pickedName, prompt);
     }
     return prompt;
 }
 
 static inline std::string FormatReorderSwapDone(const std::string& nameA, const std::string& nameB) {
-    if (nameA.empty() || nameB.empty()) return "Swapped creatures.";
-    return "Swapped " + nameA + " and " + nameB + ".";
+    if (nameA.empty() || nameB.empty()) return Tr(MSTR_SWAPPED_CRITS);
+    return TrFmt(MSTR_SWAPPED_A_B, nameA, nameB);
 }
 
 static inline std::string FormatLevelMatchHeader(
@@ -1470,15 +1475,15 @@ static inline std::string FormatLevelMatchHeader(
     const std::string& powerStr,
     int highestLvl)
 {
-    std::string out = title.empty() ? "Choose a creature to level up." : title;
+    std::string out = title.empty() ? std::string(Tr(MSTR_LM_CHOOSE_TITLE)) : title;
     if (!sortName.empty()) {
-        out += " Sorting by: " + sortName + ".";
+        out += " " + TrFmt(MSTR_SORTING_BY, sortName);
     }
     if (!powerStr.empty()) {
-        out += " Power: " + FormatRewardNumber(powerStr) + ".";
+        out += " " + std::string(Tr(MSTR_RES_POWER)) + ": " + FormatRewardNumber(powerStr) + ".";
     }
     if (highestLvl > 0) {
-        out += " Max level: " + std::to_string(highestLvl) + ".";
+        out += " " + TrFmt(MSTR_MAX_LEVEL_LBL, std::to_string(highestLvl));
     }
     return out;
 }
@@ -1495,10 +1500,10 @@ static inline std::string FormatLevelMatchCreatureEntry(
 {
     std::string out;
     if (includePage && totalPages > 1) {
-        out += "Page " + std::to_string(page) + " of " + std::to_string(totalPages) + ". ";
+        out += TrPageOf(page, totalPages) + ". ";
     }
-    out += name.empty() ? "Creature" : name;
-    if (level > 0) out += ", Level " + std::to_string(level);
+    out += name.empty() ? std::string(Tr(MSTR_WORD_CREATURE)) : name;
+    if (level > 0) out += ", " + std::string(Tr(MSTR_WORD_LEVEL)) + " " + std::to_string(level);
     if (!cls.empty()) out += ", " + cls;
     if (!race.empty()) out += ", " + race;
     auto appendSentence = [&](const std::string& part) {
@@ -1525,11 +1530,11 @@ static inline std::string FormatLevelMatchCreatureEntry(
             out += std::to_string(v);
             firstStat = false;
         };
-        addStat("Health", hp);
-        addStat("Attack", atk);
-        addStat("Intelligence", intel);
-        addStat("Defense", def);
-        addStat("Speed", spd);
+        addStat(Tr(MSTR_STAT_HEALTH), hp);
+        addStat(Tr(MSTR_STAT_ATTACK), atk);
+        addStat(Tr(MSTR_STAT_INTELLIGENCE), intel);
+        addStat(Tr(MSTR_STAT_DEFENSE), def);
+        addStat(Tr(MSTR_STAT_SPEED), spd);
         out += ".";
     }
     return out;
@@ -1541,13 +1546,12 @@ static inline std::string FormatLevelMatchDigitHeader(
     int maxLvl,
     const std::string& powerStr)
 {
-    std::string out = "Choose the level";
-    if (!critName.empty()) out += " for " + critName;
-    out += ".";
-    if (curLvl > 0) out += " Current level: " + std::to_string(curLvl) + ".";
-    if (maxLvl > 0) out += " Maximum level: " + std::to_string(maxLvl) + ".";
-    if (!powerStr.empty()) out += " Power: " + FormatRewardNumber(powerStr) + ".";
-    out += " Use Left and Right to pick digit, Up and Down to adjust, E to confirm.";
+    std::string forCrit = critName.empty() ? std::string() : TrFmt(MSTR_FOR_NAME, critName);
+    std::string out = TrFmt(MSTR_LM_DIGIT_HDR, forCrit);
+    if (curLvl > 0) out += " " + TrFmt(MSTR_CUR_LEVEL_LBL, std::to_string(curLvl));
+    if (maxLvl > 0) out += " " + TrFmt(MSTR_MAXIMUM_LEVEL_LBL, std::to_string(maxLvl));
+    if (!powerStr.empty()) out += " " + std::string(Tr(MSTR_RES_POWER)) + ": " + FormatRewardNumber(powerStr) + ".";
+    out += " " + std::string(Tr(MSTR_DIGIT_HINT));
     return out;
 }
 
@@ -1566,14 +1570,15 @@ static inline std::string FormatLevelMatchDigit(
     int digitPos,
     int digitVal)
 {
-    std::string out = "Level " + std::to_string(targetLvl);
+    std::string out = std::string(Tr(MSTR_WORD_LEVEL)) + " " + std::to_string(targetLvl);
     if (curLvl > 0 && targetLvl <= curLvl) {
-        out += ". Choose a level higher than " + std::to_string(curLvl);
+        out += TrFmt(MSTR_LM_HIGHER_THAN, std::to_string(curLvl));
     } else if (!costStr.empty()) {
-        out += ". Cost: " + FormatRewardNumber(costStr) + " Power";
-        if (!canAfford) out += ", not enough Power";
+        std::string price = FormatRewardNumber(costStr) + " " + std::string(Tr(MSTR_RES_POWER));
+        out += ". " + TrFmt(MSTR_COST_LABEL, price);
+        if (!canAfford) out += TrFmt(MSTR_NOT_ENOUGH_RES, Tr(MSTR_RES_POWER));
     }
-    out += ", Digit " + std::to_string(digitPos) + ": " + std::to_string(digitVal);
+    out += ", " + TrFmt(MSTR_DIGIT_VAL, std::to_string(digitPos), std::to_string(digitVal));
     return out;
 }
 
@@ -1581,9 +1586,9 @@ static inline std::string FormatSpecSwitchHeader(
     const std::string& prompt,
     const std::string& currentSpec)
 {
-    std::string out = prompt.empty() ? "Choose your desired specialization." : prompt;
+    std::string out = prompt.empty() ? std::string(Tr(MSTR_SPEC_SW_PROMPT)) : prompt;
     if (!currentSpec.empty()) {
-        out += " Current specialization: " + currentSpec + ".";
+        out += " " + TrFmt(MSTR_SPEC_SW_CURRENT, currentSpec);
     }
     return out;
 }
@@ -1599,14 +1604,14 @@ static inline std::string FormatSpecSwitchEntry(
 {
     std::string out;
     if (includePage && totalPages > 1) {
-        out += "Page " + std::to_string(page) + " of " + std::to_string(totalPages) + ". ";
+        out += TrPageOf(page, totalPages) + ". ";
     }
-    out += specName.empty() ? "Specialization" : specName;
-    if (isCurrent) out += ", current";
-    if (isAscended) out += ", Ascended";
+    out += specName.empty() ? std::string(Tr(MSTR_SPEC_FB)) : specName;
+    if (isCurrent) out += ", " + std::string(Tr(MSTR_WORD_CURRENT));
+    if (isAscended) out += ", " + std::string(Tr(MSTR_WORD_ASCENDED));
     if (!desc.empty()) out += ". " + desc;
     if (!playstyle.empty()) {
-        std::string pLbl = playstyleLabel.empty() ? "Playstyle" : playstyleLabel;
+        std::string pLbl = playstyleLabel.empty() ? std::string(Tr(MSTR_PLAYSTYLE_LBL)) : playstyleLabel;
         out += " " + pLbl + ": " + playstyle;
     }
     return out;
@@ -1649,7 +1654,7 @@ static inline std::string FormatBracketNumbers(const std::string& s) {
 
 static inline std::string FormatPagePrefix(int page, int totalPages, bool include) {
     if (!include || totalPages <= 1) return std::string();
-    return "Page " + std::to_string(page) + " of " + std::to_string(totalPages) + ". ";
+    return TrPageOf(page, totalPages) + ". ";
 }
 
 // Header shared by the sortable Menagerie lists: "<prompt> Sorting by: <sort>."
@@ -1657,7 +1662,7 @@ static inline std::string FormatSortedListHeader(const std::string& prompt, cons
     std::string out = prompt;
     if (!sortName.empty()) {
         if (!out.empty()) out += " ";
-        out += "Sorting by: " + sortName + ".";
+        out += TrFmt(MSTR_SORTING_BY, sortName);
     }
     return out;
 }
@@ -1677,33 +1682,42 @@ static inline std::string FormatSummonCoreEntry(
     int page, int totalPages, bool includePage)
 {
     std::string out = FormatPagePrefix(page, totalPages, includePage);
-    out += name.empty() ? "Creature" : name;
+    out += name.empty() ? std::string(Tr(MSTR_WORD_CREATURE)) : name;
     if (!race.empty()) out += ", " + race;
     if (!cls.empty()) out += ", " + cls;
-    if (quantity >= 0) out += ", " + std::to_string(quantity) + (quantity == 1 ? " core" : " cores");
-    if (isNew) out += ", new";
-    else if (ownedCount > 0) out += ", owned " + std::to_string(ownedCount);
+    if (quantity >= 0) {
+        out += ", " + ((quantity == 1)
+            ? std::string(Tr(MSTR_CORE_ONE))
+            : TrFmt(MSTR_CORE_MANY, std::to_string(quantity)));
+    }
+    if (isNew) out += ", " + std::string(Tr(MSTR_WORD_NEW));
+    else if (ownedCount > 0) out += ", " + TrFmt(MSTR_OWNED_COUNT, std::to_string(ownedCount));
     out += ".";
     if (!traitName.empty()) {
-        out += " Trait: " + traitName;
+        out += " " + std::string(Tr(MSTR_WORD_TRAIT)) + ": " + traitName;
         if (!traitDesc.empty()) out += ": " + traitDesc;
         char b = out.back();
         if (b != '.' && b != '!' && b != '?') out += ".";
     }
     if (hp >= 0) {
-        out += " Health " + std::to_string(hp) + ", Attack " + std::to_string(atk) +
-               ", Intelligence " + std::to_string(intel) + ", Defense " + std::to_string(def) +
-               ", Speed " + std::to_string(spd) + ".";
+        out += " " + std::string(Tr(MSTR_STAT_HEALTH)) + " " + std::to_string(hp) +
+               ", " + std::string(Tr(MSTR_STAT_ATTACK)) + " " + std::to_string(atk) +
+               ", " + std::string(Tr(MSTR_STAT_INTELLIGENCE)) + " " + std::to_string(intel) +
+               ", " + std::string(Tr(MSTR_STAT_DEFENSE)) + " " + std::to_string(def) +
+               ", " + std::string(Tr(MSTR_STAT_SPEED)) + " " + std::to_string(spd) + ".";
     }
     return out;
 }
 
 // "Summon <name>? You have N cores." header for obj_summonconfirm.
 static inline std::string FormatSummonConfirmHeader(const std::string& name, int quantity) {
-    std::string out = "Summon";
-    if (!name.empty()) out += " " + name;
-    out += "?";
-    if (quantity > 0) out += " You have " + std::to_string(quantity) + (quantity == 1 ? " core." : " cores.");
+    std::string out = name.empty() ? std::string(Tr(MSTR_SUMMON_Q)) : TrFmt(MSTR_SUMMON_CONFIRM, name);
+    if (quantity > 0) {
+        std::string cores = (quantity == 1)
+            ? std::string(Tr(MSTR_CORE_ONE))
+            : TrFmt(MSTR_CORE_MANY, std::to_string(quantity));
+        out += " " + TrFmt(MSTR_YOU_HAVE_CORES, cores);
+    }
     return out;
 }
 
@@ -1715,12 +1729,14 @@ static inline std::string FormatStableGroupEntry(
     int page, int totalPages, bool includePage)
 {
     std::string out = FormatPagePrefix(page, totalPages, includePage);
-    out += groupName.empty() ? "Menagerie Group" : groupName;
+    out += groupName.empty() ? std::string(Tr(MSTR_MENAGERIE_GRP_FB)) : groupName;
     if (members.empty()) {
-        out += ". " + (emptyText.empty() ? std::string("No creatures are assigned to this group.") : emptyText);
+        out += ". " + (emptyText.empty() ? std::string(Tr(MSTR_MENAGERIE_EMPTY)) : emptyText);
         return out;
     }
-    out += ", " + std::to_string(members.size()) + (members.size() == 1 ? " creature: " : " creatures: ");
+    out += ", " + ((members.size() == 1)
+        ? std::string(Tr(MSTR_CRIT_COUNT_1))
+        : TrFmt(MSTR_CRIT_COUNT_N, std::to_string(members.size())));
     for (size_t i = 0; i < members.size(); i++) {
         if (i) out += ", ";
         out += members[i];
@@ -1732,7 +1748,7 @@ static inline std::string FormatStableGroupEntry(
 // Group member as drawn in obj_stablegroups_Draw_64: "Level N Nickname (Name)".
 static inline std::string FormatStableGroupMember(int level, const std::string& nickname, const std::string& baseName) {
     std::string out;
-    if (level > 0) out += "Level " + std::to_string(level) + " ";
+    if (level > 0) out += std::string(Tr(MSTR_WORD_LEVEL)) + " " + std::to_string(level) + " ";
     out += nickname.empty() ? baseName : nickname;
     if (!nickname.empty() && !baseName.empty() && baseName != nickname) out += " (" + baseName + ")";
     return out;
@@ -1769,8 +1785,8 @@ static inline std::string FormatAppearanceOption(
 {
     std::string out;
     if (!creatureName.empty()) out += creatureName + ", ";
-    out += "Option " + std::to_string(option) + " of " + std::to_string(total);
-    if (isCurrent) out += ", current";
+    out += TrFmt(MSTR_OPTION_OF, std::to_string(option), std::to_string(total));
+    if (isCurrent) out += ", " + std::string(Tr(MSTR_WORD_CURRENT));
     return out;
 }
 
@@ -1797,7 +1813,7 @@ static inline std::string FormatForgeItemEntry(
     int page, int totalPages, bool includePage)
 {
     std::string out = FormatPagePrefix(page, totalPages, includePage);
-    out += name.empty() ? "Item" : name;
+    out += name.empty() ? std::string(Tr(MSTR_SHOP_ITEM_FB)) : name;
     for (const std::string& t : tags) {
         if (!t.empty()) out += ", " + t;
     }
@@ -1811,7 +1827,7 @@ static inline std::string FormatForgeItemEntry(
 static inline std::string FormatGemProperties(
     const std::vector<std::string>& props, const std::string& label, const std::string& noneText)
 {
-    std::string out = label.empty() ? std::string("Properties:") : label;
+    std::string out = label.empty() ? std::string(Tr(MSTR_WORD_PROPERTIES)) : label;
     std::string joined;
     for (const std::string& p : props) {
         std::string item = p;
@@ -1820,37 +1836,35 @@ static inline std::string FormatGemProperties(
         if (!joined.empty()) joined += ", ";
         joined += item;
     }
-    out += " " + (joined.empty() ? (noneText.empty() ? std::string("none") : noneText) : joined);
+    out += " " + (joined.empty() ? (noneText.empty() ? std::string(Tr(MSTR_WORD_NONE)) : noneText) : joined);
     return EndWithPeriod(out);
 }
 
 // "Charges: 3 / 5." (label from L_B_CHARGES); empty when the gem has no charge data.
 static inline std::string FormatGemCharges(const std::string& label, int cur, int max) {
     if (cur < 0 || max <= 0) return std::string();
-    return (label.empty() ? std::string("Charges:") : label) + " " + std::to_string(cur) + " / " +
+    return (label.empty() ? (std::string(Tr(MSTR_WORD_CHARGES)) + ":") : label) + " " + std::to_string(cur) + " / " +
            std::to_string(max) + ".";
 }
 
-// obj_massgrind_Draw_64 (hardcoded English in the game).
+// obj_massgrind_Draw_64 (hardcoded English in the game, localized here).
 static inline std::string FormatMassGrindPrompt(const std::string& count, const std::string& cost) {
-    std::string out = "Are you sure you wish to grind all of your extra Runes? In total, you will grind " +
-                      (count.empty() ? std::string("0") : count) + " Runes";
-    if (!cost.empty()) out += ", which costs " + cost + " Essence";
+    std::string out = TrFmt(MSTR_MASS_GRIND_RUNES, count.empty() ? std::string("0") : count);
+    if (!cost.empty()) out += TrFmt(MSTR_MASS_GRIND_COST, cost, Tr(MSTR_RES_ESSENCE));
     return out + ".";
 }
 
-// obj_masstransmute_Draw_64 (hardcoded English in the game).
+// obj_masstransmute_Draw_64 (hardcoded English in the game, localized here).
 static inline std::string FormatMassTransmutePrompt(const std::string& count) {
-    return "Are you sure you wish to grind all your unlocked, unequipped Spell Gems? In total, you will grind " +
-           (count.empty() ? std::string("0") : count) + " Spell Gems.";
+    return TrFmt(MSTR_MASS_GRIND_GEMS, count.empty() ? std::string("0") : count);
 }
 
 // obj_conversion stages 0/1: "Brimstone, you have 1,234".
 static inline std::string FormatConversionResourceRow(const std::string& name, const std::string& have,
                                                       bool isSource) {
-    std::string out = name.empty() ? std::string("Resource") : name;
-    if (!have.empty()) out += ", you have " + have;
-    if (isSource) out += ", converting from this";
+    std::string out = name.empty() ? std::string(Tr(MSTR_VIC_RES_FB)) : name;
+    if (!have.empty()) out += TrFmt(MSTR_CONV_HAVE, have);
+    if (isSource) out += Tr(MSTR_CONV_FROM);
     return out;
 }
 
@@ -1860,14 +1874,12 @@ static inline std::string FormatConversionAmount(
     const std::string& yield, const std::string& toName,
     int digitPos, int digitVal)
 {
-    std::string out = "Convert " + (amount.empty() ? std::string("0") : amount);
-    if (!fromName.empty()) out += " " + fromName;
+    std::string amt = amount.empty() ? std::string("0") : amount;
     if (!yield.empty()) {
-        out += " into " + yield;
-        if (!toName.empty()) out += " " + toName;
+        return TrFmt(MSTR_CONV_AMT_YIELD, amt, fromName, yield, toName,
+                     std::to_string(digitPos), std::to_string(digitVal));
     }
-    out += ", Digit " + std::to_string(digitPos) + ": " + std::to_string(digitVal);
-    return out;
+    return TrFmt(MSTR_CONV_AMT_ONLY, amt, fromName, std::to_string(digitPos), std::to_string(digitVal));
 }
 
 // obj_transmogrify costume row: "Name, Race" or "Name, Skin".
@@ -1876,8 +1888,8 @@ static inline std::string FormatTransmogEntry(
     int page, int totalPages, bool includePage)
 {
     std::string out = FormatPagePrefix(page, totalPages, includePage);
-    out += name.empty() ? "Costume" : name;
-    if (isSkin) out += ", Skin";
+    out += name.empty() ? std::string(Tr(MSTR_COSTUME_FB)) : name;
+    if (isSkin) out += ", " + std::string(Tr(MSTR_SKIN_WORD));
     else if (!race.empty()) out += ", " + race;
     return out;
 }
@@ -2000,7 +2012,8 @@ static inline std::vector<std::string> SplitMacroLines(const std::string& macro)
 
 // "Line N: text." for one macro line.
 static inline std::string FormatMacroLine(int n, const std::string& text) {
-    return EndWithPeriod("Line " + std::to_string(n) + ": " + (text.empty() ? std::string("unknown") : text));
+    return EndWithPeriod(TrFmt(MSTR_MACRO_LINE, std::to_string(n),
+        text.empty() ? std::string(Tr(MSTR_DIR_UNKNOWN)) : text));
 }
 
 // global.md_infinitehealth: 0 Nobody, 1 Allies, 2 Enemies, 3 Both (obj_mdmenu Draw_64 order).
@@ -2067,7 +2080,7 @@ static inline std::string FormatNamePage(const std::vector<std::string>& names, 
     if (page < 1) page = 1;
     if (page > pages) page = pages;
     std::string out;
-    if (pages > 1) out = "Page " + std::to_string(page) + " of " + std::to_string(pages) + ". ";
+    if (pages > 1) out = TrPageOf(page, pages) + ". ";
     int start = (page - 1) * perPage;
     int stop  = start + perPage;
     if (stop > (int)names.size()) stop = (int)names.size();
@@ -2214,10 +2227,11 @@ static const LanguageInfo kLanguages[] = {
 };
 static const int kLanguageCount = (int)(sizeof(kLanguages) / sizeof(kLanguages[0]));
 
-// Lookup language display name by 1-based obj_languagechoose slot / [lanN] token id.
+// Lookup localized language display name by 1-based obj_languagechoose slot / [lanN] token id.
+// Speaks in the currently active game language (defaults to English).
 static inline const char* GetLanguageName(int pickerSlot) {
     if (pickerSlot >= 1 && pickerSlot <= kLanguageCount) {
-        return kLanguages[pickerSlot - 1].name;
+        return TrLanguageDisplayName(pickerSlot);
     }
     return nullptr;
 }
@@ -2231,10 +2245,10 @@ static inline const LanguageInfo* FindLanguageByCode(const char* code) {
     return nullptr;
 }
 
-// Lookup English display name by global.language string code.
+// Lookup localized display name by global.language string code.
 static inline const char* GetLanguageNameByCode(const char* code) {
     const LanguageInfo* info = FindLanguageByCode(code);
-    return info ? info->name : nullptr;
+    return info ? TrLanguageDisplayName(info->pickerSlot) : nullptr;
 }
 
 // Lookup 0-based CSV column index by global.language string code (defaults to 2 = English).

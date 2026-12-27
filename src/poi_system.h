@@ -5,24 +5,31 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include "mod_i18n.h"
 
 // ============================================================
 // Decoration name lookup — maps .did values to localized names
 // ============================================================
 
 #define MAX_DECORATION_NAMES 3000
-#define MAX_DEC_NAME_LEN 80
+#define MAX_DEC_NAME_LEN 128
 
 static char g_decorationNames[MAX_DECORATION_NAMES][MAX_DEC_NAME_LEN];
+static char g_decorationNamesEn[MAX_DECORATION_NAMES][MAX_DEC_NAME_LEN];
 static int  g_decorationNameCount = 0;
 static bool g_decorationNamesLoaded = false;
+static int  g_decorationNamesLangCol = -1;
 
-// Load decoration names from localization/decorations.csv
+// Load decoration names from localization/decorations.csv using the current language column
+// (with English fallback + canonical English table for NPC/interact-point matching).
 // CSV format: Tag,Notes,English,Japanese,...
-// did is 1-based: did=1 → first data row
+// did is 1-based: did=1 -> first data row
 static void LoadDecorationNames() {
-    if (g_decorationNamesLoaded) return;
+    int langCol = GetLanguageColumn();
+    if (g_decorationNamesLoaded && g_decorationNamesLangCol == langCol) return;
     g_decorationNamesLoaded = true;
+    g_decorationNamesLangCol = langCol;
+    g_decorationNameCount = 0;
 
     // Get game directory from exe path
     char csvPath[MAX_PATH];
@@ -44,40 +51,44 @@ static void LoadDecorationNames() {
         lineNum++;
         if (lineNum == 1) continue; // skip header
 
-        // Find the English column (3rd field, index 2)
-        // Format: Tag,Notes,English,...
-        int commaCount = 0;
-        const char* englishStart = NULL;
-        const char* englishEnd = NULL;
-        for (const char* p = line; *p; p++) {
-            if (*p == ',') {
-                commaCount++;
-                if (commaCount == 2) englishStart = p + 1;
-                if (commaCount == 3) { englishEnd = p; break; }
-            }
+        char enBuf[MAX_DEC_NAME_LEN];
+        char locBuf[MAX_DEC_NAME_LEN];
+        enBuf[0] = '\0';
+        locBuf[0] = '\0';
+
+        ExtractCsvColumn(line, 2, enBuf, sizeof(enBuf));
+        if (!ExtractCsvColumn(line, langCol, locBuf, sizeof(locBuf)) || locBuf[0] == '\0') {
+            strncpy(locBuf, enBuf, sizeof(locBuf) - 1);
+            locBuf[sizeof(locBuf) - 1] = '\0';
         }
 
-        if (englishStart && englishEnd && englishEnd > englishStart) {
-            int len = (int)(englishEnd - englishStart);
-            if (len >= MAX_DEC_NAME_LEN) len = MAX_DEC_NAME_LEN - 1;
-            strncpy(g_decorationNames[g_decorationNameCount], englishStart, len);
-            g_decorationNames[g_decorationNameCount][len] = '\0';
-        } else {
-            g_decorationNames[g_decorationNameCount][0] = '\0';
-        }
+        strncpy(g_decorationNamesEn[g_decorationNameCount], enBuf, MAX_DEC_NAME_LEN - 1);
+        g_decorationNamesEn[g_decorationNameCount][MAX_DEC_NAME_LEN - 1] = '\0';
+        strncpy(g_decorationNames[g_decorationNameCount], locBuf, MAX_DEC_NAME_LEN - 1);
+        g_decorationNames[g_decorationNameCount][MAX_DEC_NAME_LEN - 1] = '\0';
         g_decorationNameCount++;
     }
 
     fclose(f);
-    LogMsg("[DEC] Loaded %d decoration names from CSV", g_decorationNameCount);
+    LogMsg("[DEC] Loaded %d decoration names from CSV (col=%d)", g_decorationNameCount, langCol);
 }
 
-// Look up decoration name by did (1-based index)
+// Look up localized decoration name by did (1-based index)
 static const char* GetDecorationName(int did) {
-    if (!g_decorationNamesLoaded) LoadDecorationNames();
+    if (!g_decorationNamesLoaded || g_decorationNamesLangCol != GetLanguageColumn()) LoadDecorationNames();
     int idx = did - 1; // did is 1-based
     if (idx >= 0 && idx < g_decorationNameCount && g_decorationNames[idx][0]) {
         return g_decorationNames[idx];
+    }
+    return NULL;
+}
+
+// Look up canonical English decoration name by did (1-based index)
+static const char* GetDecorationNameEn(int did) {
+    if (!g_decorationNamesLoaded || g_decorationNamesLangCol != GetLanguageColumn()) LoadDecorationNames();
+    int idx = did - 1;
+    if (idx >= 0 && idx < g_decorationNameCount && g_decorationNamesEn[idx][0]) {
+        return g_decorationNamesEn[idx];
     }
     return NULL;
 }
@@ -207,54 +218,96 @@ static bool GetInteractPoint(const char* npcName, double& outX, double& outY, in
     return false;
 }
 
-// Map dialog speaker names to POI decoration names
-// e.g., "Sabon" -> "Blacksmith", "Nortah" -> "Menagerie", "Rhea" -> "Enchanter"
+// Map dialog speaker names (English or localized) to canonical English POI/NPC names
+// for npc_interact_points.txt matching across all 15 languages.
 static const char* MapSpeakerToNPC(const char* speaker) {
-    if (!speaker) return NULL;
-    if (_stricmp(speaker, "Sabon") == 0) return "Blacksmith";
-    if (_stricmp(speaker, "Nortah") == 0) return "Menagerie";
-    if (_stricmp(speaker, "Rhea") == 0) return "Enchanter";
-    if (_stricmp(speaker, "Everett") == 0) return "Everett";
-    if (_stricmp(speaker, "Caliban") == 0) return "Caliban";
-    if (_stricmp(speaker, "Hebron") == 0) return "Hebron";
-    if (_stricmp(speaker, "Damaos") == 0) return "Damaos";
-    // For unknown speakers, return the speaker name itself as fallback
+    if (!speaker || !speaker[0]) return NULL;
+    struct { const char* npcEn; const char* canonical; } speakers[] = {
+        { "Sabon",     "Blacksmith" },
+        { "Nortah",    "Menagerie" },
+        { "Rhea",      "Enchanter" },
+        { "Castor",    "Fusion Lab" },
+        { "Ned",       "Nether Shop" },
+        { "Elize",     "Reliquary" },
+        { "Reid",      "Arena" },
+        { "Everett",   "Everett" },
+        { "Caliban",   "Caliban" },
+        { "Hebron",    "Hebron" },
+        { "Damaos",    "Damaos" },
+        { "Riddle",    "Chaos Guild" },
+        { "Jahithber", "Death Guild" },
+        { "Jerd",      "Life Guild" },
+        { "Nettle",    "Nature Guild" },
+        { "Brevik",    "Sorcery Guild" },
+        { "Stinky",    "Slot Machine" },
+        { "Frisky",    "Scratch Card" },
+        { "Sleezy",    "Keno" },
+        { "Spicy",     "Board Game" },
+    };
+    for (int i = 0; i < (int)(sizeof(speakers) / sizeof(speakers[0])); i++) {
+        if (_stricmp(speaker, speakers[i].npcEn) == 0 ||
+            strcmp(speaker, TrNpcName(speakers[i].npcEn)) == 0) {
+            return speakers[i].canonical;
+        }
+    }
     return speaker;
 }
 
-// Map decoration functional names to NPC character names for POI display
-// Returns "CharacterName, Function" if known, NULL if not an NPC
-static const char* MapDecorationToNPCName(const char* decName) {
-    if (!decName) return NULL;
-    struct { const char* decoration; const char* npcName; } mappings[] = {
-        // Castle core NPCs
-        { "Player Spawn Location",          "Everett" },
-        { "Blacksmith",                     "Sabon, Blacksmith" },
-        { "Enchanter",                      "Rhea, Enchanter" },
-        { "Menagerie",                      "Nortah, Menagerie" },
-        { "Fusion Lab",                     "Castor, Fusion Lab" },
-        { "Summoning Brazier",              "Castor, Summoning Brazier" },
-        { "Nether Shop",                    "Ned, Nether Shop" },
-        { "Reliquary",                      "Elize, Reliquary" },
-        { "Arena",                          "Reid, Arena" },
-        // Guilds
-        { "Chaos Guild",                    "Riddle, Chaos Guild" },
-        { "Death Guild",                    "Jahithber, Death Guild" },
-        { "Life Guild",                     "Jerd, Life Guild" },
-        { "Nature Guild",                   "Nettle, Nature Guild" },
-        { "Sorcery Guild",                  "Brevik, Sorcery Guild" },
-        // Gambling Dwarves
-        { "Gambling Dwarf (Slot Machine)",  "Stinky, Slot Machine" },
-        { "Gambling Dwarf (Scratch Card)",  "Frisky, Scratch Card" },
-        { "Gambling Dwarf (Keno)",          "Sleezy, Keno" },
-        { "Gambling Dwarf (Board Game)",    "Spicy, Board Game" },
+// Map canonical English decoration name to a localized "CharacterName, Function" display name
+// (and optionally its canonical English key for interact-point matching).
+// Returns empty string if not a known named NPC decoration.
+static std::string FormatLocalizedNPCFromDecoration(
+    const char* decNameEn, const char* decNameLoc, std::string* outCanonical = NULL)
+{
+    if (!decNameEn || !decNameEn[0]) return std::string();
+    struct Mapping {
+        const char* decEn;
+        const char* npcEn;
+        const char* roleObjEn;    // optional override role (for Gambling Dwarves); NULL = use decNameLoc
+        const char* canonicalEn;
+    };
+    static const Mapping mappings[] = {
+        { "Player Spawn Location",          "Everett",   "",             "Everett" },
+        { "Blacksmith",                     "Sabon",     NULL,           "Sabon, Blacksmith" },
+        { "Enchanter",                      "Rhea",      NULL,           "Rhea, Enchanter" },
+        { "Menagerie",                      "Nortah",    NULL,           "Nortah, Menagerie" },
+        { "Fusion Lab",                     "Castor",    NULL,           "Castor, Fusion Lab" },
+        { "Summoning Brazier",              "Castor",    NULL,           "Castor, Summoning Brazier" },
+        { "Nether Shop",                    "Ned",       NULL,           "Ned, Nether Shop" },
+        { "Reliquary",                      "Elize",     NULL,           "Elize, Reliquary" },
+        { "Arena",                          "Reid",      NULL,           "Reid, Arena" },
+        { "Chaos Guild",                    "Riddle",    NULL,           "Riddle, Chaos Guild" },
+        { "Death Guild",                    "Jahithber", NULL,           "Jahithber, Death Guild" },
+        { "Life Guild",                     "Jerd",      NULL,           "Jerd, Life Guild" },
+        { "Nature Guild",                   "Nettle",    NULL,           "Nettle, Nature Guild" },
+        { "Sorcery Guild",                  "Brevik",    NULL,           "Brevik, Sorcery Guild" },
+        { "Gambling Dwarf (Slot Machine)",  "Stinky",    "Slot Machine", "Stinky, Slot Machine" },
+        { "Gambling Dwarf (Scratch Card)",  "Frisky",    "Scratch Card", "Frisky, Scratch Card" },
+        { "Gambling Dwarf (Keno)",          "Sleezy",    "Keno",         "Sleezy, Keno" },
+        { "Gambling Dwarf (Board Game)",    "Spicy",     "Board Game",   "Spicy, Board Game" },
     };
     for (int i = 0; i < (int)(sizeof(mappings) / sizeof(mappings[0])); i++) {
-        if (_stricmp(decName, mappings[i].decoration) == 0) {
-            return mappings[i].npcName;
+        if (_stricmp(decNameEn, mappings[i].decEn) == 0) {
+            if (outCanonical) *outCanonical = mappings[i].canonicalEn;
+            std::string npcLoc = TrNpcName(mappings[i].npcEn);
+            if (mappings[i].roleObjEn == NULL) {
+                std::string role = (decNameLoc && decNameLoc[0]) ? std::string(decNameLoc) : std::string(decNameEn);
+                return npcLoc + ", " + role;
+            }
+            if (mappings[i].roleObjEn[0] == '\0') {
+                return npcLoc;
+            }
+            return npcLoc + ", " + TrRealmObject(mappings[i].roleObjEn);
         }
     }
-    return NULL; // not a named NPC, keep decoration name as-is
+    return std::string();
+}
+
+// Backwards-compatible wrapper used by any English-key lookup
+static const char* MapDecorationToNPCName(const char* decName) {
+    static std::string s_buf;
+    s_buf = FormatLocalizedNPCFromDecoration(decName, decName, NULL);
+    return s_buf.empty() ? NULL : s_buf.c_str();
 }
 
 // ============================================================
@@ -321,7 +374,8 @@ struct POIEntry {
     double instanceId;
     int objectIndex;
     double x, y;
-    char name[64];
+    char name[128];          // localized UTF-8 display name spoken to user
+    char canonicalName[96];  // canonical English name for npc_interact_points.txt matching
     POICategory category;
 };
 
@@ -651,34 +705,43 @@ static void AddPOI(CInstance* self, CInstance* other, double instId, int objIdx,
 
     // Try instance variables for name
     const char* nameStr = ReadInstanceString(self, other, instId, "name");
+    std::string displayName;
+    std::string canonicalName;
 
-    // If name is generic "NPC", try decoration CSV lookup via .did
-    // Then map to character name if this is a known NPC
-    static char npcNameBuf[80];
+    // If name is generic "NPC", try localized decoration CSV lookup via .did
+    // Then map to localized "CharacterName, Function" if this is a known castle NPC.
     if (nameStr && strcmp(nameStr, "NPC") == 0) {
         double did = ReadInstanceReal(self, other, instId, "did", 0);
         if (did > 0) {
-            const char* decName = GetDecorationName((int)did);
-            if (decName) {
-                const char* charName = MapDecorationToNPCName(decName);
-                if (charName) {
-                    strncpy(npcNameBuf, charName, sizeof(npcNameBuf) - 1);
-                    npcNameBuf[sizeof(npcNameBuf) - 1] = '\0';
-                    nameStr = npcNameBuf;
+            const char* decEn  = GetDecorationNameEn((int)did);
+            const char* decLoc = GetDecorationName((int)did);
+            if (decEn && decEn[0]) {
+                std::string npcLoc = FormatLocalizedNPCFromDecoration(decEn, decLoc, &canonicalName);
+                if (!npcLoc.empty()) {
+                    displayName = npcLoc;
                 } else {
-                    nameStr = decName;
+                    displayName = (decLoc && decLoc[0]) ? std::string(decLoc) : std::string(decEn);
+                    canonicalName = decEn;
                 }
             }
         }
+    } else if (nameStr && nameStr[0]) {
+        canonicalName = nameStr;
+        displayName = TrRealmObject(nameStr);
     }
 
-    if (!nameStr || !nameStr[0]) {
-        // No .name — try .text
-        nameStr = ReadInstanceString(self, other, instId, "text");
+    if (displayName.empty()) {
+        // No .name — try .text (game-localized text on the instance)
+        const char* txtStr = ReadInstanceString(self, other, instId, "text");
+        if (txtStr && txtStr[0]) {
+            canonicalName = txtStr;
+            displayName = TrRealmObject(txtStr);
+        }
     }
-    if (!nameStr || !nameStr[0]) {
-        // No instance name at all — use fallback (clean object type name like "Breeding")
-        nameStr = fallbackName;
+    if (displayName.empty() && fallbackName && fallbackName[0]) {
+        // No instance name at all — localize the fallback object/NPC/portal name
+        canonicalName = fallbackName;
+        displayName = TrRealmObject(fallbackName);
     }
 
     POIEntry& poi = g_pois[g_poiCount];
@@ -688,8 +751,10 @@ static void AddPOI(CInstance* self, CInstance* other, double instId, int objIdx,
     poi.y = py;
     poi.category = cat;
 
-    strncpy(poi.name, nameStr, sizeof(poi.name) - 1);
+    strncpy(poi.name, displayName.c_str(), sizeof(poi.name) - 1);
     poi.name[sizeof(poi.name) - 1] = '\0';
+    strncpy(poi.canonicalName, canonicalName.c_str(), sizeof(poi.canonicalName) - 1);
+    poi.canonicalName[sizeof(poi.canonicalName) - 1] = '\0';
 
     g_poiCount++;
 }
@@ -905,8 +970,7 @@ static const int g_filterOrder[] = { -1, CAT_PORTAL, CAT_NPC, CAT_CHEST, CAT_SHR
 #define NUM_FILTERS 7
 
 static const char* FilterName(int filter) {
-    if (filter < 0) return "All";
-    return g_categoryNames[filter];
+    return TrCategoryName(filter);
 }
 
 // Squared distance from player to a POI (skip sqrt for sorting).
@@ -1007,9 +1071,8 @@ static void UpdateGuide(CInstance* self, CInstance* other) {
         }
         g_guidePendingDir[0] = '\0';
         g_guideLastSpeakFrame = g_frameCount;
-        static char gbuf[64];
-        snprintf(gbuf, sizeof(gbuf), "Go %s", dir);
-        SpeakText(gbuf, false);  // non-interrupting
+        std::string gMsg = TrFmt(MSTR_POI_GO_DIR, TrDir(dir));
+        SpeakText(gMsg.c_str(), false);  // non-interrupting
         strncpy(g_guideLastDir, dir, sizeof(g_guideLastDir) - 1);
         g_guideLastDir[sizeof(g_guideLastDir) - 1] = '\0';
         DebugLog("Guide turn -> %s steer=(%.0f,%.0f) player=(%.0f,%.0f)",
@@ -1026,7 +1089,9 @@ static void UpdateGuide(CInstance* self, CInstance* other) {
 static bool ResolveNPCStandPoint(const POIEntry& poi, double& tx, double& ty, int* outFace) {
     if (poi.category != CAT_NPC) return false;
     double lx, ly; int face = -1;
-    if (!GetInteractPoint(poi.name, lx, ly, &face)) return false;
+    bool found = (poi.canonicalName[0] && GetInteractPoint(poi.canonicalName, lx, ly, &face)) ||
+                 GetInteractPoint(poi.name, lx, ly, &face);
+    if (!found) return false;
     double d = sqrt((lx - poi.x) * (lx - poi.x) + (ly - poi.y) * (ly - poi.y)) / g_cellSize;
     if (d > NPC_STAND_MAX_TILES) return false;
     tx = lx; ty = ly;
@@ -1038,15 +1103,18 @@ static bool ResolveNPCStandPoint(const POIEntry& poi, double& tx, double& ty, in
 // a matching NPC POI (same name rules as GetInteractPoint), so remote story dialog can't pollute it.
 static void LearnInteractPointNear(const char* npcName, double px, double py, int face) {
     if (!npcName || !npcName[0]) return;
+    auto matchesName = [&](const char* poiNm) -> bool {
+        if (!poiNm || !poiNm[0]) return false;
+        const char* comma = strstr(poiNm, ", ");
+        return (_stricmp(poiNm, npcName) == 0) ||
+               (comma && _stricmp(comma + 2, npcName) == 0) ||
+               (comma && strlen(npcName) == (size_t)(comma - poiNm) &&
+                _strnicmp(poiNm, npcName, comma - poiNm) == 0);
+    };
     for (int i = 0; i < g_poiCount; i++) {
         const POIEntry& p = g_pois[i];
         if (p.category != CAT_NPC) continue;
-        const char* comma = strstr(p.name, ", ");
-        bool match = (_stricmp(p.name, npcName) == 0) ||
-                     (comma && _stricmp(comma + 2, npcName) == 0) ||
-                     (comma && strlen(npcName) == (size_t)(comma - p.name) &&
-                      _strnicmp(p.name, npcName, comma - p.name) == 0);
-        if (!match) continue;
+        if (!matchesName(p.canonicalName) && !matchesName(p.name)) continue;
         double d = sqrt((px - p.x) * (px - p.x) + (py - p.y) * (py - p.y)) / g_cellSize;
         if (d <= NPC_STAND_MAX_TILES) { LearnInteractPoint(npcName, px, py, face); return; }
         DebugLog("[NPC-IP] Ignored %s at (%.0f, %.0f): %.1f tiles from the NPC", npcName, px, py, d);
@@ -1082,9 +1150,8 @@ static void CyclePOI(CInstance* self, CInstance* other, int direction) {
     BuildNavList();
 
     if (g_navListCount == 0) {
-        static char emptyBuf[64];
-        snprintf(emptyBuf, sizeof(emptyBuf), "No %s found", FilterName(g_navFilter));
-        SpeakText(emptyBuf);
+        std::string emptyMsg = TrFmt(MSTR_POI_NONE_FOUND, FilterName(g_navFilter));
+        SpeakText(emptyMsg.c_str());
         g_navSel = -1;
         g_activePOI = -1;
         return;
@@ -1107,22 +1174,24 @@ static void CyclePOI(CInstance* self, CInstance* other, int direction) {
     int distTiles = ComputeDistanceTiles(g_playerX, g_playerY, tx, ty);
     const char* pathDir = TargetPOI(self, other, poiIdx);
 
-    char routeHint[48] = "";
+    std::string routeHint;
     if (pathDir && pathDir[0] && strcmp(pathDir, "here") != 0 && strcmp(pathDir, dir) != 0) {
-        snprintf(routeHint, sizeof(routeHint), ". Go %s", pathDir);
+        routeHint = ". " + TrFmt(MSTR_POI_GO_DIR, TrDir(pathDir));
     }
 
-    static char poiBuf[300];
-    const char* tileWord = (distTiles == 1) ? "tile" : "tiles";
+    const char* tileWord = TrPlural(distTiles, MSTR_POI_TILE_ONE, MSTR_POI_TILE_MANY);
+    std::string posStr = TrPosOf(g_navSel + 1, g_navListCount);
+    std::string poiMsg;
     if (g_navFilter < 0) {
-        // "All" view: include the category so the player knows what each entry is.
-        snprintf(poiBuf, sizeof(poiBuf), "%s, %s, %s, %d %s, %d of %d%s",
-            poi.name, g_categoryNames[poi.category], dir, distTiles, tileWord, g_navSel + 1, g_navListCount, routeHint);
+        // "All" view: include the localized category so the player knows what each entry is.
+        poiMsg = std::string(poi.name) + ", " + TrCategoryName(poi.category) + ", " +
+                 TrDir(dir) + ", " + std::to_string(distTiles) + " " + tileWord + ", " +
+                 posStr + routeHint;
     } else {
-        snprintf(poiBuf, sizeof(poiBuf), "%s, %s, %d %s, %d of %d%s",
-            poi.name, dir, distTiles, tileWord, g_navSel + 1, g_navListCount, routeHint);
+        poiMsg = std::string(poi.name) + ", " + TrDir(dir) + ", " +
+                 std::to_string(distTiles) + " " + tileWord + ", " + posStr + routeHint;
     }
-    SpeakText(poiBuf);
+    SpeakText(poiMsg.c_str());
     DebugLog("Nav select [%d/%d]: %s (%.0f,%.0f) = %s %d tiles (path=%s)",
         g_navSel + 1, g_navListCount, poi.name, tx, ty, dir, distTiles, pathDir ? pathDir : "");
 }
@@ -1143,9 +1212,8 @@ static void CycleCategory(int direction) {
         if (g_navFilter < 0 || g_pois[i].category == g_navFilter) count++;
     }
 
-    static char catBuf[128];
-    snprintf(catBuf, sizeof(catBuf), "%s, %d found", FilterName(g_navFilter), count);
-    SpeakText(catBuf);
+    std::string catMsg = TrFmt(MSTR_POI_CAT_COUNT, FilterName(g_navFilter), std::to_string(count));
+    SpeakText(catMsg.c_str());
     DebugLog("Filter -> %s (%d POIs)", FilterName(g_navFilter), count);
 
     g_navSel = -1;       // next [ or ] starts from the nearest under the new filter
@@ -1176,15 +1244,16 @@ static void AnnouncePOIInfo(CInstance* self, CInstance* other) {
                 else if (dirInt > 180 && dirInt < 270)  facingStr = "southwest";
                 else if (dirInt > 270 && dirInt < 360)  facingStr = "southeast";
 
-                static char faceBuf[128];
-                snprintf(faceBuf, sizeof(faceBuf), "No active POI. Facing %s. Position %d, %d",
-                    facingStr, (int)(g_playerX / g_cellSize), (int)(g_playerY / g_cellSize));
-                SpeakText(faceBuf);
+                std::string faceMsg = TrFmt(MSTR_POI_NO_ACTIVE_POS,
+                    TrDir(facingStr),
+                    std::to_string((int)(g_playerX / g_cellSize)),
+                    std::to_string((int)(g_playerY / g_cellSize)));
+                SpeakText(faceMsg.c_str());
                 DebugLog("POI info: no active POI, facing %s (dir=%.0f), pos=(%.0f, %.0f)",
                     facingStr, dir, g_playerX, g_playerY);
             }
         } else {
-            SpeakText("No active point of interest. Select one with bracket keys.");
+            SpeakText(Tr(MSTR_POI_NO_ACTIVE_SELECT));
         }
         return;
     }
@@ -1194,41 +1263,43 @@ static void AnnouncePOIInfo(CInstance* self, CInstance* other) {
     int distTiles = ComputeDistanceTiles(g_playerX, g_playerY, poi.x, poi.y);
 
     // Also read player facing direction
-    const char* facingStr = "";
+    std::string facingPrefix;
     double instId = GetInstanceId(self, other, g_objIdx_player);
     if (instId > 0) {
         double pdir = ReadInstanceReal(self, other, instId, "dir", -1);
         int pdirInt = (int)pdir;
-        if (pdirInt == 0 || pdirInt == 360) facingStr = "Facing east. ";
-        else if (pdirInt == 90)  facingStr = "Facing north. ";
-        else if (pdirInt == 180) facingStr = "Facing west. ";
-        else if (pdirInt == 270) facingStr = "Facing south. ";
-        else if (pdirInt > 0 && pdirInt < 90)    facingStr = "Facing northeast. ";
-        else if (pdirInt > 90 && pdirInt < 180)   facingStr = "Facing northwest. ";
-        else if (pdirInt > 180 && pdirInt < 270)  facingStr = "Facing southwest. ";
-        else if (pdirInt > 270 && pdirInt < 360)  facingStr = "Facing southeast. ";
+        const char* fdir = NULL;
+        if (pdirInt == 0 || pdirInt == 360) fdir = "east";
+        else if (pdirInt == 90)  fdir = "north";
+        else if (pdirInt == 180) fdir = "west";
+        else if (pdirInt == 270) fdir = "south";
+        else if (pdirInt > 0 && pdirInt < 90)    fdir = "northeast";
+        else if (pdirInt > 90 && pdirInt < 180)   fdir = "northwest";
+        else if (pdirInt > 180 && pdirInt < 270)  fdir = "southwest";
+        else if (pdirInt > 270 && pdirInt < 360)  fdir = "southeast";
+        if (fdir) facingPrefix = TrFmt(MSTR_POI_FACING_PREFIX, TrDir(fdir));
     }
 
-    static char infoBuf[300];
+    std::string infoMsg;
     if (distTiles <= 1) {
-        snprintf(infoBuf, sizeof(infoBuf), "%s is %s, adjacent. %sFace %s to interact",
-            poi.name, dir, facingStr, dir);
+        infoMsg = TrFmt(MSTR_POI_ADJACENT, poi.name, TrDir(dir), facingPrefix);
     } else {
         double sx = poi.x, sy = poi.y;
         const char* pdir = dir;
         ComputeNavWaypoint(self, other, g_beaconActive ? g_beaconTargetX : poi.x,
                            g_beaconActive ? g_beaconTargetY : poi.y, sx, sy, pdir);
         if (g_beaconActive) SetBeaconSteerPoint(sx, sy);
-        const char* tileWord = (distTiles == 1) ? "tile" : "tiles";
+        const char* tileWord = TrPlural(distTiles, MSTR_POI_TILE_ONE, MSTR_POI_TILE_MANY);
         if (pdir && pdir[0] && strcmp(pdir, "here") != 0 && strcmp(pdir, dir) != 0) {
-            snprintf(infoBuf, sizeof(infoBuf), "%s: %s, %d %s. Go %s. %s",
-                poi.name, dir, distTiles, tileWord, pdir, facingStr);
+            infoMsg = std::string(poi.name) + ": " + TrDir(dir) + ", " +
+                      std::to_string(distTiles) + " " + tileWord + ". " +
+                      TrFmt(MSTR_POI_GO_DIR, TrDir(pdir)) + ". " + facingPrefix;
         } else {
-            snprintf(infoBuf, sizeof(infoBuf), "%s: %s, %d %s. %s",
-                poi.name, dir, distTiles, tileWord, facingStr);
+            infoMsg = std::string(poi.name) + ": " + TrDir(dir) + ", " +
+                      std::to_string(distTiles) + " " + tileWord + ". " + facingPrefix;
         }
     }
-    SpeakText(infoBuf);
+    SpeakText(infoMsg.c_str());
     DebugLog("POI info: %s at (%.0f, %.0f), player at (%.0f, %.0f), %s %d tiles",
         poi.name, poi.x, poi.y, g_playerX, g_playerY, dir, distTiles);
 }

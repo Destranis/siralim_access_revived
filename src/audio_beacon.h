@@ -5,6 +5,7 @@
 #pragma once
 #include <mmsystem.h>
 #include <math.h>
+#include "mod_i18n.h"
 
 // ============================================================
 // Beacon state (written by main thread, read by beacon thread)
@@ -26,8 +27,8 @@ static volatile double g_beaconTargetY = 0.0;
 static volatile double g_beaconSteerX = 0.0;
 static volatile double g_beaconSteerY = 0.0;
 
-// Name of the POI we're navigating to (for arrival announcement)
-static char g_beaconTargetName[64] = "";
+// Name of the POI we're navigating to (for arrival announcement, localized UTF-8)
+static char g_beaconTargetName[128] = "";
 // True when the target is a LEARNED standing spot (where the player stood when the NPC's dialog
 // opened) rather than the NPC itself: arrival then means "on the spot", not "adjacent".
 static bool g_beaconStandPoint = false;
@@ -225,16 +226,15 @@ static void UpdateBeacon(double playerX, double playerY, double targetX, double 
             if (fabs(ndx) > 1.0 || fabs(ndy) > 1.0)
                 face = (fabs(ndy) > fabs(ndx)) ? ((ndy < 0) ? "north" : "south") : ((ndx < 0) ? "west" : "east");
         }
-        static char standBuf[256];
-        if (face) snprintf(standBuf, sizeof(standBuf), "Arrived at %s. Face %s and interact", g_beaconTargetName, face);
-        else      snprintf(standBuf, sizeof(standBuf), "Arrived at %s. Interact here", g_beaconTargetName);
-        SpeakText(standBuf, false);
+        std::string standMsg = face
+            ? TrFmt(MSTR_POI_ARRIVED_STAND_FACE, g_beaconTargetName, TrDir(face))
+            : TrFmt(MSTR_POI_ARRIVED_STAND_HERE, g_beaconTargetName);
+        SpeakText(standMsg.c_str(), false);
         return;
     }
     if (!g_beaconStandPoint && distTiles <= 1.15) {
         g_beaconActive = false;
         // Announce arrival with POI name and direction to target
-        static char arrivalBuf[256];
         const char* dirToTarget = "here";
         if (fabs(dx) > 1.0 || fabs(dy) > 1.0) {
             // Simple 4-direction for interaction hint (which way to face)
@@ -243,13 +243,13 @@ static void UpdateBeacon(double playerX, double playerY, double targetX, double 
             else
                 dirToTarget = (dx < 0) ? "west" : "east";
         }
+        std::string arrivalMsg;
         if (g_beaconTargetName[0]) {
-            snprintf(arrivalBuf, sizeof(arrivalBuf), "Arrived at %s. Face %s to interact",
-                g_beaconTargetName, dirToTarget);
+            arrivalMsg = TrFmt(MSTR_POI_ARRIVED_FACE, g_beaconTargetName, TrDir(dirToTarget));
         } else {
-            snprintf(arrivalBuf, sizeof(arrivalBuf), "Arrived. Face %s", dirToTarget);
+            arrivalMsg = TrFmt(MSTR_POI_ARRIVED_ONLY_FACE, TrDir(dirToTarget));
         }
-        SpeakText(arrivalBuf, false);
+        SpeakText(arrivalMsg.c_str(), false);
     }
 }
 

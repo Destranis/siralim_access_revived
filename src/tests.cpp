@@ -3543,6 +3543,124 @@ TEST(batch8_helpers) {
     ASSERT_STR_EQ(CloudPanelForState(4).selVar, "localselected");
 }
 
+// ============================================================
+// 15-Language Mod Localization (mod_i18n) tests
+// ============================================================
+
+TEST(mod_i18n_all_tables_complete_15_langs) {
+    ASSERT_INT_EQ(MOD_LANG_COUNT, 15);
+    ASSERT(MSTR_COUNT >= 500);
+    for (int id = 0; id < (int)MSTR_COUNT; id++) {
+        for (int lang = 0; lang < MOD_LANG_COUNT; lang++) {
+            const char* s = TrLang((ModStrId)id, lang);
+            ASSERT_NOT_NULL(s);
+            ASSERT(s[0] != '\0');
+        }
+    }
+    ASSERT_INT_EQ(kNpcTranslationCount, 20);
+    for (int i = 0; i < kNpcTranslationCount; i++) {
+        ASSERT_NOT_NULL(kNpcTranslations[i].keyEn);
+        for (int lang = 0; lang < MOD_LANG_COUNT; lang++) {
+            ASSERT_NOT_NULL(kNpcTranslations[i].names[lang]);
+            ASSERT(kNpcTranslations[i].names[lang][0] != '\0');
+        }
+    }
+    ASSERT(kRealmObjTranslationCount >= 260);
+    for (int i = 0; i < kRealmObjTranslationCount; i++) {
+        ASSERT_NOT_NULL(kRealmObjTranslations[i].keyEn);
+        for (int lang = 0; lang < MOD_LANG_COUNT; lang++) {
+            ASSERT_NOT_NULL(kRealmObjTranslations[i].names[lang]);
+            ASSERT(kRealmObjTranslations[i].names[lang][0] != '\0');
+        }
+    }
+}
+
+TEST(mod_i18n_language_switching_and_lookups) {
+    // German (index 3)
+    SetModLanguageByCode("de");
+    ASSERT_INT_EQ(GetModLanguageIndex(), 3);
+    ASSERT_STR_EQ(GetModLanguageCode(), "de");
+    ASSERT_STR_EQ(Tr(MSTR_POI_NAV_CANCELLED), "Navigation abgebrochen");
+    ASSERT_STR_EQ(TrDir("north"), "Norden");
+    ASSERT_STR_EQ(TrNpcName("Riddle"), "R\xc3\xa4tsel");
+    ASSERT_STR_EQ(TrRealmObject("Treasure Chest"), "Schatztruhe");
+    ASSERT_STR_EQ(TrRealmObject("Realm Exit"), "Reichsausgang");
+    ASSERT_STR_EQ(GetLanguageName(4), "Deutsch");
+    ASSERT_STR_EQ(GetLanguageNameByCode("en"), "Englisch");
+
+    // French (index 1)
+    SetModLanguageByCode("fr");
+    ASSERT_INT_EQ(GetModLanguageIndex(), 1);
+    ASSERT_STR_EQ(TrNpcName("Stinky"), "Puant");
+    ASSERT_STR_EQ(TrDir("east"), "est");
+
+    // Russian (index 9)
+    SetModLanguageByCode("ru");
+    ASSERT_INT_EQ(GetModLanguageIndex(), 9);
+    ASSERT(strcmp(TrNpcName("Riddle"), "Riddle") != 0);
+    ASSERT(strcmp(TrNpcName("Sabon"), "Sabon") != 0);
+
+    // Japanese (index 11)
+    SetModLanguageByCode("ja");
+    ASSERT_INT_EQ(GetModLanguageIndex(), 11);
+    ASSERT(strcmp(TrNpcName("Sabon"), "Sabon") != 0);
+    ASSERT(strcmp(TrRealmObject("Treasure Chest"), "Treasure Chest") != 0);
+
+    // Simplified Chinese (14) & Traditional Chinese (13)
+    SetModLanguageByCode("zh-Hans");
+    ASSERT_INT_EQ(GetModLanguageIndex(), 14);
+    ASSERT(strcmp(Tr(MSTR_MOD_LOADING), "Loading") != 0);
+    SetModLanguageByCode("zh-Hant");
+    ASSERT_INT_EQ(GetModLanguageIndex(), 13);
+    ASSERT(strcmp(Tr(MSTR_MOD_LOADING), "Loading") != 0);
+
+    // Unknown code falls back to English (0)
+    SetModLanguageByCode("zz-unknown");
+    ASSERT_INT_EQ(GetModLanguageIndex(), 0);
+    ASSERT_STR_EQ(TrNpcName("Riddle"), "Riddle");
+    ASSERT_STR_EQ(TrRealmObject("Treasure Chest"), "Treasure Chest");
+}
+
+TEST(mod_i18n_localized_realm_format_helpers) {
+    // Test German formatting & language-independent [boost_*] detection
+    SetModLanguageByCode("de");
+    std::string sel = FormatRealmSelectorChoice(false, "Blutwald", "Regulus", true, 5, 1, 2, 12, true);
+    ASSERT(sel.find("Seite 2 von 12") != std::string::npos);
+    ASSERT(sel.find("Regulus") != std::string::npos);
+    ASSERT(sel.find("Page") == std::string::npos);
+
+    // Language-independent [boost_*] tag keeps single-battle boost from saying "rest of this realm"
+    ASSERT(IsNextBattleBoostText("[boost_alwayscrit] Deine Kreaturen treffen im n\xc3\xa4" "chsten Kampf immer kritisch."));
+    std::vector<GroupedRealmEffectEntry> fx;
+    GroupedRealmEffectEntry e;
+    e.name = "Krit-Boost";
+    e.description = "[boost_alwayscrit] Immer kritisch im n\xc3\xa4" "chsten Kampf.";
+    e.count = 1;
+    e.nextBattleOnly = true;
+    fx.push_back(e);
+    std::string det = FormatActiveRealmEffectsDetailed(fx);
+    ASSERT(det.find("Rest dieses Reichs") == std::string::npos);
+    ASSERT(det.find("rest of this realm") == std::string::npos);
+
+    // Guild reputation class names localized
+    long long reps[5] = { 100, 200, 300, 400, 500 };
+    std::string rep = FormatGuildReputationPanel("Gilden", reps);
+    ASSERT(rep.find("Leben") != std::string::npos);
+    ASSERT(rep.find("Tod") != std::string::npos);
+    ASSERT(rep.find("Death") == std::string::npos);
+
+    // Notebook & Shop in Japanese
+    SetModLanguageByCode("ja");
+    std::string nb = FormatNotebookLine("", false, 2, 20, 1, 5);
+    ASSERT(nb.find("empty") == std::string::npos);
+    std::string shop = FormatShopItemReadout("Test", "100", "Gold", "Desc", "");
+    ASSERT(shop.find("Cost:") == std::string::npos);
+
+    // Restore English cleanly for any subsequent tests
+    SetModLanguageByCode("en");
+    ASSERT_INT_EQ(GetModLanguageIndex(), 0);
+}
+
 int main() {
     printf("=== Siralim Ultimate Accessibility Proxy Tests ===\n\n");
 
@@ -3849,6 +3967,11 @@ int main() {
     RUN_TEST(batch6_helpers);
     RUN_TEST(batch7_helpers);
     RUN_TEST(batch8_helpers);
+
+    printf("\n[15-Language Mod Localization (mod_i18n)]\n");
+    RUN_TEST(mod_i18n_all_tables_complete_15_langs);
+    RUN_TEST(mod_i18n_language_switching_and_lookups);
+    RUN_TEST(mod_i18n_localized_realm_format_helpers);
 
     printf("\n=== Results: %d/%d passed", g_testsPassed, g_testsRun);
     if (g_testsFailed > 0) {

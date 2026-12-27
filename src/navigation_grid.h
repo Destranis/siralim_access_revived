@@ -356,36 +356,36 @@ static const char* GetFirstStepDirection(int startCX, int startCY, int targetCX,
 
 static void HandleMinusKey(CInstance* self, CInstance* other) {
     if (!g_playerPosValid) {
-        SpeakText("Player position unknown");
+        SpeakText(Tr(MSTR_GRID_POS_UNKNOWN));
         return;
     }
 
     // If grid not built, start building
     if (!g_gridBuilt && g_gridBuildState == GRID_IDLE) {
         if (g_objIdx_wall < 0) {
-            SpeakText("No walls detected in this area");
+            SpeakText(Tr(MSTR_GRID_NO_WALLS_AREA));
             return;
         }
         g_gridBuildState = GRID_DETECT_SIZE;
-        SpeakText("Building map");
+        SpeakText(Tr(MSTR_GRID_BUILDING_MAP));
         return;
     }
 
     if (!g_gridBuilt) {
-        SpeakText("Map is still loading");
+        SpeakText(Tr(MSTR_GRID_MAP_LOADING));
         return;
     }
 
     int pcx = PixelToCellX(g_playerX);
     int pcy = PixelToCellY(g_playerY);
     if (!CellInBounds(pcx, pcy)) {
-        SpeakText("Player outside map bounds");
+        SpeakText(Tr(MSTR_GRID_OUTSIDE_BOUNDS));
         return;
     }
 
     int targetCX, targetCY;
     if (!FindNearestUnexplored(pcx, pcy, &targetCX, &targetCY)) {
-        SpeakText("All reachable areas explored");
+        SpeakText(Tr(MSTR_GRID_ALL_EXPLORED));
         g_pathGuidanceActive = false;
         return;
     }
@@ -399,9 +399,10 @@ static void HandleMinusKey(CInstance* self, CInstance* other) {
     // Get the first step direction (for pathfinding)
     const char* firstStep = GetFirstStepDirection(pcx, pcy, targetCX, targetCY);
 
-    static char navBuf[256];
-    snprintf(navBuf, sizeof(navBuf), "Nearest unexplored: %s, %d tiles. Go %s", dir, distTiles, firstStep);
-    SpeakText(navBuf);
+    const char* tileWord = TrPlural(distTiles, MSTR_POI_TILE_ONE, MSTR_POI_TILE_MANY);
+    std::string navMsg = std::string(TrDir(dir)) + ", " + std::to_string(distTiles) + " " +
+                         tileWord + ". " + TrFmt(MSTR_POI_GO_DIR, TrDir(firstStep));
+    SpeakText(navMsg.c_str());
     DebugLog("Nearest unexplored: cell(%d,%d) = %s %d tiles, first step: %s",
         targetCX, targetCY, dir, distTiles, firstStep);
 
@@ -439,7 +440,7 @@ static void UpdatePathGuidance(CInstance* self, CInstance* other) {
 
     // Check if arrived at target
     if (pcx == g_pathTargetCX && pcy == g_pathTargetCY) {
-        SpeakText("Arrived at unexplored area");
+        SpeakText(Tr(MSTR_GRID_ARRIVED_UNEXP));
         g_pathGuidanceActive = false;
         StopBeacon();
         return;
@@ -451,7 +452,7 @@ static void UpdatePathGuidance(CInstance* self, CInstance* other) {
     if (g_gridVisited[CellIdx(g_pathTargetCX, g_pathTargetCY)] == 1) {
         // Original target already visited — find new nearest unexplored
         if (!FindNearestUnexplored(pcx, pcy, &newTargetCX, &newTargetCY)) {
-            SpeakText("All reachable areas explored");
+            SpeakText(Tr(MSTR_GRID_ALL_EXPLORED));
             g_pathGuidanceActive = false;
             StopBeacon();
             return;
@@ -472,9 +473,8 @@ static void UpdatePathGuidance(CInstance* self, CInstance* other) {
 
     // Only announce if direction changed
     if (strcmp(nextDir, g_lastSpokenDir) != 0) {
-        static char guideBuf[64];
-        snprintf(guideBuf, sizeof(guideBuf), "Go %s", nextDir);
-        SpeakText(guideBuf, false);  // non-interrupting
+        std::string gMsg = TrFmt(MSTR_POI_GO_DIR, TrDir(nextDir));
+        SpeakText(gMsg.c_str(), false);  // non-interrupting
         strncpy(g_lastSpokenDir, nextDir, sizeof(g_lastSpokenDir) - 1);
     }
 
@@ -535,29 +535,29 @@ static int WallDistanceInDir(int cx, int cy, int ddx, int ddy, int maxDist = 20)
 
 static void HandleWallScan(CInstance* self, CInstance* other) {
     if (!g_playerPosValid) {
-        SpeakText("Player position unknown");
+        SpeakText(Tr(MSTR_GRID_POS_UNKNOWN));
         return;
     }
 
     // Trigger grid build if needed
     if (!g_gridBuilt && g_gridBuildState == GRID_IDLE) {
         if (g_objIdx_wall < 0) {
-            SpeakText("No walls detected");
+            SpeakText(Tr(MSTR_GRID_NO_WALLS));
             return;
         }
         g_gridBuildState = GRID_DETECT_SIZE;
-        SpeakText("Building map, try again");
+        SpeakText(Tr(MSTR_GRID_BUILDING_TRY));
         return;
     }
     if (!g_gridBuilt) {
-        SpeakText("Map is still loading");
+        SpeakText(Tr(MSTR_GRID_MAP_LOADING));
         return;
     }
 
     int cx = PixelToCellX(g_playerX);
     int cy = PixelToCellY(g_playerY);
     if (!CellInBounds(cx, cy)) {
-        SpeakText("Outside map");
+        SpeakText(Tr(MSTR_GRID_OUTSIDE_MAP));
         return;
     }
 

@@ -13,9 +13,15 @@ Press F1 in-game to hear all mod keys. The README installed next to the mod has 
 
 ## What's new
 
-- Language selection menu: fixed mismatched language names so every language in the list now
-  matches the language that actually gets selected.
-- Options - Display - Language: now announces your currently selected language.
-- Localization: fixed language detection so creature names, specialization descriptions, god
-  names, class names, and tutorial text load in your chosen language (including when switching
-  languages in-game).
+- Full 15-language mod localization: all mod messages, startup/loading announcements, F1 help,
+  hotkey feedback, text input echo, menu prompts/hints, and navigation boilerplate ("N of M",
+  page indicators, expanded/collapsed) now speak in your currently selected game language and
+  update live when switching languages in-game.
+- Castle NPCs, decorations, and realm objects: NPC names (all 20 castle and story NPCs), castle
+  decorations, all realm objects and dynamic portals, POI categories, compass directions,
+  wall-avoiding path guidance, and audio beacon arrival messages now speak in the active game
+  language.
+- Menus, tokens, and battle text: fixed non-English panel detection on the main pause menu
+  (Creatures, Character, Achievements, Currency), localized specialization names, inline icon
+  words, `{TOKEN}` placeholders, floating battle damage/heal text, language picker names, and
+  single-battle realm boost detection across all 15 languages.
