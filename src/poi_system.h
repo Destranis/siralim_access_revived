@@ -574,8 +574,10 @@ static bool ComputeNavWaypoint(CInstance* self, CInstance* other,
         *outPrevDirBlocked = NavIsHeadingBlocked(startX, startY, prevDir, walkFn);
     }
 
+    int prefFirstDir = CardinalDirToIndex(prevDir);
     std::vector<PathTile> path = FindPathAStarBox(startX, startY, goalMinX, goalMinY, goalMaxX, goalMaxY,
-                                                  NAV_GRID_MAX, NAV_GRID_MAX, walkFn);
+                                                  NAV_GRID_MAX, NAV_GRID_MAX, walkFn,
+                                                  NAV_ASTAR_MAX_EXPANSIONS, prefFirstDir);
     if (path.empty())
         return false;
     if (path.size() == 1) {
@@ -599,14 +601,8 @@ static bool ComputeNavWaypoint(CInstance* self, CInstance* other,
         outSteerY = wp.y * (double)g_cellSize;
     }
 
-    const char* wpDir = ComputeDirection(g_playerX, g_playerY, outSteerX, outSteerY);
-    if (strcmp(wpDir, "here") == 0) {
-        // Player is right on the waypoint center; use immediate next tile step
-        double nextX = path[1].x * (double)g_cellSize;
-        double nextY = path[1].y * (double)g_cellSize;
-        wpDir = ComputeDirection(g_playerX, g_playerY, nextX, nextY);
-    }
-    outDir = wpDir;
+    // Use the A* cardinal step directly so sub-tile pixel offsets never skew the heading
+    outDir = CardinalStepToDirection(path[1].x - path[0].x, path[1].y - path[0].y);
     return true;
 }
 
@@ -739,21 +735,7 @@ static void ResolvePOIObjIndex(const char* objName, int objIdx) {
 // ============================================================
 
 static const char* ComputeDirection(double fromX, double fromY, double toX, double toY) {
-    double dx = toX - fromX;
-    double dy = toY - fromY;  // GM: positive Y is down, so positive dy = south
-    if (fabs(dx) < 1.0 && fabs(dy) < 1.0) return "here";
-
-    double angle = atan2(-dy, dx) * 180.0 / 3.14159265358979;  // negate dy for compass
-    if (angle < 0) angle += 360.0;
-
-    if (angle >= 337.5 || angle < 22.5)   return "east";
-    if (angle >= 22.5  && angle < 67.5)   return "northeast";
-    if (angle >= 67.5  && angle < 112.5)  return "north";
-    if (angle >= 112.5 && angle < 157.5)  return "northwest";
-    if (angle >= 157.5 && angle < 202.5)  return "west";
-    if (angle >= 202.5 && angle < 247.5)  return "southwest";
-    if (angle >= 247.5 && angle < 292.5)  return "south";
-    return "southeast";
+    return ComputeCardinalDirection(fromX, fromY, toX, toY);
 }
 
 static int ComputeDistanceTiles(double fromX, double fromY, double toX, double toY) {
@@ -852,7 +834,8 @@ static void AddPOI(CInstance* self, CInstance* other, double instId, int objIdx,
     poi.fixedStandFace = -1;
 
     // Read live GameMaker bbox to capture multi-tile solid footprints (1x2 Wardrobe/Mailbox/Shrine,
-    // 2x2 Tome of Credits/Teleportation Shrine/Summoning Brazier/Portals, etc.).
+    // 2x2 Tome of Credits/Teleportation Shrine/Summoning Brazier/Portals, 4x4 Blacksmith/Enchanter/Guilds,
+    // up to 8x8 large castle stations).
     double bL = ReadInstanceReal(self, other, instId, "bbox_left", 0);
     double bR = ReadInstanceReal(self, other, instId, "bbox_right", 0);
     double bT = ReadInstanceReal(self, other, instId, "bbox_top", 0);
@@ -862,11 +845,40 @@ static void AddPOI(CInstance* self, CInstance* other, double instId, int objIdx,
         int tMaxX = (int)floor((bR - 0.5) / g_cellSize);
         int tMinY = (int)floor((bT + 0.5) / g_cellSize);
         int tMaxY = (int)floor((bB - 0.5) / g_cellSize);
-        if (tMaxX >= tMinX && tMaxY >= tMinY && (tMaxX - tMinX) <= 4 && (tMaxY - tMinY) <= 4) {
+        if (tMaxX >= tMinX && tMaxY >= tMinY && (tMaxX - tMinX) <= 8 && (tMaxY - tMinY) <= 8) {
             poi.minX = tMinX * (double)g_cellSize;
             poi.maxX = tMaxX * (double)g_cellSize;
             poi.minY = tMinY * (double)g_cellSize;
             poi.maxY = tMaxY * (double)g_cellSize;
+        }
+    }
+
+    // Large courtyard stations whose interaction only triggers from exact interior spots
+    // (Menagerie did == 274 -> Nortah; Reliquary did == 271 -> Elize).
+    if (did == 274 || did == 271) {
+        double playerInstId = (g_objIdx_player >= 0) ? GetInstanceId(self, other, g_objIdx_player) : -1;
+        CInstance* playerInst = NULL;
+        if (playerInstId > 100000.0) {
+            playerInst = ResolveInstancePtr(self, other, (int)playerInstId);
+        } else if (g_objIdx_player >= 0) {
+            playerInst = ResolveInstancePtr(self, other, g_objIdx_player);
+        }
+        int pTX = g_playerPosValid ? WorldToTileCoord(g_playerX) : -999;
+        int pTY = g_playerPosValid ? WorldToTileCoord(g_playerY) : -999;
+        auto spotWalkFn = [&](int cx, int cy) -> bool {
+            return NavIsTileWalkable(self, other, cx, cy, playerInstId, playerInst);
+        };
+        double sx = px, sy = py;
+        int sFace = -1;
+        if (PickDecorationStandSpot(did, px, py, g_cellSize, spotWalkFn, sx, sy, sFace, pTX, pTY)) {
+            poi.x = sx;
+            poi.y = sy;
+            poi.minX = sx;
+            poi.minY = sy;
+            poi.maxX = sx;
+            poi.maxY = sy;
+            poi.hasFixedStand = true;
+            poi.fixedStandFace = sFace;
         }
     }
 
@@ -1186,9 +1198,12 @@ static const char* StartGuide(CInstance* self, CInstance* other, double targetX,
     g_guideActive = true;
     if (g_playerPosValid) {
         double steerX = targetX, steerY = targetY;
-        const char* d0 = ComputeDirection(g_playerX, g_playerY, targetX, targetY);
+        double nearX = targetX, nearY = targetY;
+        NavClampToBox(g_playerX, g_playerY, bMinX, bMinY, bMaxX, bMaxY, nearX, nearY);
+        const char* initDir = ComputeDirection(g_playerX, g_playerY, nearX, nearY);
+        const char* d0 = initDir;
         bool usedPath = ComputeNavWaypoint(self, other, targetX, targetY, steerX, steerY, d0,
-                                           NULL, NULL, bMinX, bMinY, bMaxX, bMaxY);
+                                           initDir, NULL, bMinX, bMinY, bMaxX, bMaxY);
         SetBeaconSteerPoint(steerX, steerY);
         strncpy(g_guideLastDir, d0, sizeof(g_guideLastDir) - 1);
         g_guideLastDir[sizeof(g_guideLastDir) - 1] = '\0';
@@ -1483,9 +1498,10 @@ static void AnnouncePOIInfo(CInstance* self, CInstance* other) {
         double bMinY = (g_beaconActive && !g_beaconStandPoint) ? g_beaconMinY : refY;
         double bMaxX = (g_beaconActive && !g_beaconStandPoint) ? g_beaconMaxX : refX;
         double bMaxY = (g_beaconActive && !g_beaconStandPoint) ? g_beaconMaxY : refY;
+        const char* prefDir = (g_guideActive && g_guideLastDir[0]) ? g_guideLastDir : dir;
         ComputeNavWaypoint(self, other, g_beaconActive ? g_beaconTargetX : refX,
                            g_beaconActive ? g_beaconTargetY : refY, sx, sy, pdir,
-                           NULL, NULL, bMinX, bMinY, bMaxX, bMaxY);
+                           prefDir, NULL, bMinX, bMinY, bMaxX, bMaxY);
         if (g_beaconActive) SetBeaconSteerPoint(sx, sy);
         const char* tileWord = TrPlural(distTiles, MSTR_POI_TILE_ONE, MSTR_POI_TILE_MANY);
         if (pdir && pdir[0] && strcmp(pdir, "here") != 0 && strcmp(pdir, dir) != 0) {

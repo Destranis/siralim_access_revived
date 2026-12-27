@@ -722,19 +722,7 @@ static void CleanObjName(const char* src, char* dst, int dstSize) {
 }
 
 static const char* ComputeDirection(double fromX, double fromY, double toX, double toY) {
-    double dx = toX - fromX;
-    double dy = toY - fromY;
-    if (fabs(dx) < 1.0 && fabs(dy) < 1.0) return "here";
-    double angle = atan2(-dy, dx) * 180.0 / 3.14159265358979;
-    if (angle < 0) angle += 360.0;
-    if (angle >= 337.5 || angle < 22.5)   return "east";
-    if (angle >= 22.5  && angle < 67.5)   return "northeast";
-    if (angle >= 67.5  && angle < 112.5)  return "north";
-    if (angle >= 112.5 && angle < 157.5)  return "northwest";
-    if (angle >= 157.5 && angle < 202.5)  return "west";
-    if (angle >= 202.5 && angle < 247.5)  return "southwest";
-    if (angle >= 247.5 && angle < 292.5)  return "south";
-    return "southeast";
+    return ComputeCardinalDirection(fromX, fromY, toX, toY);
 }
 
 static int ComputeDistanceTiles(double fromX, double fromY, double toX, double toY) {
@@ -1626,11 +1614,24 @@ TEST(direction_south) {
 }
 
 TEST(direction_northeast) {
-    ASSERT_STR_EQ(ComputeDirection(0, 100, 100, 0), "northeast");
+    // Strictly 4-cardinal: diagonal offsets never return "northeast", they resolve to dominant N/S/E/W
+    ASSERT_STR_EQ(ComputeDirection(0, 100, 100, 0), "east");   // |dx| == |dy| -> horizontal dominant
+    ASSERT_STR_EQ(ComputeDirection(0, 100, 40, 0), "north");   // |dy| > |dx| -> north
+    ASSERT_STR_EQ(ComputeDirection(0, 100, 120, 60), "east");  // |dx| > |dy| -> east
 }
 
 TEST(direction_southwest) {
-    ASSERT_STR_EQ(ComputeDirection(100, 0, 0, 100), "southwest");
+    // Strictly 4-cardinal: diagonal offsets never return "southwest", they resolve to dominant N/S/E/W
+    ASSERT_STR_EQ(ComputeDirection(100, 0, 0, 100), "west");   // |dx| == |dy| -> horizontal dominant
+    ASSERT_STR_EQ(ComputeDirection(100, 0, 60, 100), "south"); // |dy| > |dx| -> south
+    ASSERT_STR_EQ(ComputeDirection(100, 0, 0, 40), "west");    // |dx| > |dy| -> west
+    // Sweep all 360 degrees: NEVER returns any diagonal direction
+    for (int deg = 0; deg < 360; deg += 5) {
+        double rad = deg * 3.14159265358979 / 180.0;
+        const char* d = ComputeDirection(0, 0, cos(rad) * 100.0, sin(rad) * 100.0);
+        ASSERT(strcmp(d, "north") == 0 || strcmp(d, "south") == 0 ||
+               strcmp(d, "east") == 0 || strcmp(d, "west") == 0);
+    }
 }
 
 TEST(direction_here) {
@@ -2480,16 +2481,24 @@ TEST(portal_discovery_and_naming) {
 // ============================================================
 
 TEST(astar_open_line_of_sight) {
-    // 10x10 completely open room: waypoint should jump straight to goal
+    // 10x10 completely open room: 4-cardinal A* produces a clean L-shaped path (no diagonals,
+    // no stair-stepping) and ExtractNextWaypointIndex stops at the single 90-degree corner.
     auto open = [](int, int) { return true; };
-    auto path = FindPathAStar(1, 1, 7, 4, 10, 10, open);
-    ASSERT(path.size() >= 2);
+    auto path = FindPathAStar(1, 1, 7, 4, 10, 10, open, NAV_ASTAR_MAX_EXPANSIONS, CardinalDirToIndex("east"));
+    ASSERT_INT_EQ((int)path.size(), 10); // Manhattan distance 6 + 3 = 9 steps -> 10 tiles
     ASSERT_INT_EQ(path.front().x, 1);
     ASSERT_INT_EQ(path.front().y, 1);
     ASSERT_INT_EQ(path.back().x, 7);
     ASSERT_INT_EQ(path.back().y, 4);
+    for (size_t i = 1; i < path.size(); i++) {
+        // Every step is strictly 4-cardinal (Manhattan distance == 1)
+        ASSERT_INT_EQ(abs(path[i].x - path[i-1].x) + abs(path[i].y - path[i-1].y), 1);
+    }
+    // With preferredFirstDir = east, first leg goes straight east to (7, 1) then south to (7, 4)
     int wp = ExtractNextWaypointIndex(path, open);
-    ASSERT_INT_EQ(wp, (int)path.size() - 1);
+    ASSERT_INT_EQ(path[wp].x, 7);
+    ASSERT_INT_EQ(path[wp].y, 1);
+    ASSERT_STR_EQ(CardinalStepToDirection(path[1].x - path[0].x, path[1].y - path[0].y), "east");
 }
 
 TEST(astar_detours_around_wall) {
@@ -2524,22 +2533,20 @@ TEST(astar_solid_target_stops_adjacent) {
 }
 
 TEST(astar_no_diagonal_corner_cutting) {
-    // Diagonal pinch: walls at (3, 2) and (2, 3) block diagonal step (2,2)->(3,3)
+    // Diagonal pinch: walls at (3, 2) and (2, 3) block (2,2)->(3,3).
+    // Strictly 4-cardinal A* never takes any diagonal step anywhere.
     auto walk = [](int x, int y) {
         if (x == 3 && y == 2) return false;
         if (x == 2 && y == 3) return false;
         return true;
     };
-    ASSERT(!NavHasLineOfSight(2, 2, 3, 3, walk));
     auto path = FindPathAStar(2, 2, 3, 3, 8, 8, walk);
-    ASSERT(path.size() > 2); // must go around, never diagonal through the pinch
+    ASSERT(path.size() > 3); // must go around cardinally
     for (size_t i = 1; i < path.size(); i++) {
         int ddx = abs(path[i].x - path[i-1].x);
         int ddy = abs(path[i].y - path[i-1].y);
-        if (ddx == 1 && ddy == 1) {
-            ASSERT(walk(path[i-1].x + (path[i].x - path[i-1].x), path[i-1].y));
-            ASSERT(walk(path[i-1].x, path[i-1].y + (path[i].y - path[i-1].y)));
-        }
+        ASSERT_INT_EQ(ddx + ddy, 1); // strictly cardinal, never diagonal
+        ASSERT(walk(path[i].x, path[i].y));
     }
 }
 
@@ -2612,17 +2619,21 @@ TEST(astar_narrow_corridor_between_npcs) {
 }
 
 TEST(nav_heading_blocked_detection) {
-    // Solid NPC directly east at (6, 5)
+    // Solid NPC directly east at (6, 5) — strictly 4-cardinal headings only
     auto walk = [](int x, int y) {
         return !(x == 6 && y == 5);
     };
     ASSERT(NavIsHeadingBlocked(5, 5, "east", walk));
-    ASSERT(NavIsHeadingBlocked(5, 5, "northeast", walk)); // east corner blocked
-    ASSERT(NavIsHeadingBlocked(5, 5, "southeast", walk)); // east corner blocked
     ASSERT(!NavIsHeadingBlocked(5, 5, "north", walk));
-    ASSERT(!NavIsHeadingBlocked(5, 5, "northwest", walk));
+    ASSERT(!NavIsHeadingBlocked(5, 5, "south", walk));
     ASSERT(!NavIsHeadingBlocked(5, 5, "west", walk));
     ASSERT(!NavIsHeadingBlocked(5, 5, "here", walk));
+    // Diagonal strings are rejected by NavDirectionToDelta
+    int dx = 0, dy = 0;
+    ASSERT(!NavDirectionToDelta("northeast", dx, dy));
+    ASSERT(!NavDirectionToDelta("northwest", dx, dy));
+    ASSERT(!NavDirectionToDelta("southeast", dx, dy));
+    ASSERT(!NavDirectionToDelta("southwest", dx, dy));
 }
 
 TEST(player_dir_enum_decoding) {
@@ -2658,6 +2669,54 @@ TEST(menagerie_stall_offsets_integrity) {
     for (int i = 0; i < 6; i++) {
         ASSERT_STR_EQ(DecodePlayerDir(kMenagerieStalls[i].faceDir), "north");
     }
+}
+
+TEST(menagerie_and_reliquary_stand_spot_resolution) {
+    // Menagerie (did == 274, Nortah) at (1504, 1184): primary (+160,+160) south, alternate (+128,+192) east
+    double sx = 0, sy = 0;
+    int face = -1;
+    auto allOpen = [](int, int) { return true; };
+
+    ASSERT(PickDecorationStandSpot(274, 1504.0, 1184.0, 32, allOpen, sx, sy, face));
+    ASSERT_INT_EQ((int)sx, 1664);
+    ASSERT_INT_EQ((int)sy, 1344);
+    ASSERT_STR_EQ(DecodePlayerDir(face), "south");
+
+    // Primary blocked (e.g. decoration placed at (1664, 1344) -> tile (52, 42)) -> falls back to alternate (+128,+192) east
+    auto primaryBlocked = [](int tx, int ty) { return !(tx == 52 && ty == 42); };
+    ASSERT(PickDecorationStandSpot(274, 1504.0, 1184.0, 32, primaryBlocked, sx, sy, face));
+    ASSERT_INT_EQ((int)sx, 1632);
+    ASSERT_INT_EQ((int)sy, 1376);
+    ASSERT_STR_EQ(DecodePlayerDir(face), "east");
+
+    // Player already standing on alternate spot (1632, 1376 -> tile (51, 43)) -> keeps alternate spot
+    ASSERT(PickDecorationStandSpot(274, 1504.0, 1184.0, 32, allOpen, sx, sy, face, 51, 43));
+    ASSERT_INT_EQ((int)sx, 1632);
+    ASSERT_INT_EQ((int)sy, 1376);
+    ASSERT_STR_EQ(DecodePlayerDir(face), "east");
+
+    // Both spots temporarily blocked -> still returns primary spot (never collapses to exterior wall)
+    auto allBlocked = [](int, int) { return false; };
+    ASSERT(PickDecorationStandSpot(274, 1504.0, 1184.0, 32, allBlocked, sx, sy, face));
+    ASSERT_INT_EQ((int)sx, 1664);
+    ASSERT_INT_EQ((int)sy, 1344);
+    ASSERT_STR_EQ(DecodePlayerDir(face), "south");
+
+    // Reliquary (did == 271, Elize) at (1024, 640): primary (+128,+64) north, alternate (+96,+64) north
+    ASSERT(PickDecorationStandSpot(271, 1024.0, 640.0, 32, allOpen, sx, sy, face));
+    ASSERT_INT_EQ((int)sx, 1152);
+    ASSERT_INT_EQ((int)sy, 704);
+    ASSERT_STR_EQ(DecodePlayerDir(face), "north");
+
+    auto relPrimaryBlocked = [](int tx, int ty) { return !(tx == 36 && ty == 22); };
+    ASSERT(PickDecorationStandSpot(271, 1024.0, 640.0, 32, relPrimaryBlocked, sx, sy, face));
+    ASSERT_INT_EQ((int)sx, 1120);
+    ASSERT_INT_EQ((int)sy, 704);
+    ASSERT_STR_EQ(DecodePlayerDir(face), "north");
+
+    // Normal decorations return false
+    ASSERT(!PickDecorationStandSpot(261, 1696.0, 800.0, 32, allOpen, sx, sy, face));
+    ASSERT(!PickDecorationStandSpot(980, 2112.0, 1248.0, 32, allOpen, sx, sy, face));
 }
 
 TEST(astar_box_2x2_tome_of_credits_routes_cardinal_edge) {
@@ -4211,6 +4270,7 @@ int main() {
     RUN_TEST(nav_heading_blocked_detection);
     RUN_TEST(player_dir_enum_decoding);
     RUN_TEST(menagerie_stall_offsets_integrity);
+    RUN_TEST(menagerie_and_reliquary_stand_spot_resolution);
     RUN_TEST(astar_box_2x2_tome_of_credits_routes_cardinal_edge);
     RUN_TEST(nav_clamp_to_box_multitile_wardrobe);
 

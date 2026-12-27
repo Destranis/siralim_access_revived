@@ -1,12 +1,14 @@
-// pathfinder.h — Fast 8-directional A* pathfinder & corner-waypoint extractor
+// pathfinder.h — Fast 4-cardinal A* pathfinder & corner-waypoint extractor
 // Pure C++17 (no Windows/GM runtime dependencies) so it can be unit-tested directly.
 //
+// Siralim Ultimate is a top-down tile game with 4-way cardinal movement only (north/south/east/west).
 // Features:
-//  - Strict no-corner-cutting on diagonal moves (both cardinal neighbors must be walkable)
-//  - Small heading-change penalty so paths prefer clean straight corridors & crisp turns
-//  - Automatic adjacent-tile goal handling when the target POI itself is solid (chests, firewood, NPCs)
-//  - Supercover line-of-sight waypoint extraction so the audio beacon and spoken directions
-//    steer cleanly around walls to the next doorway/corner rather than through solid walls
+//  - Strictly 4-cardinal A* moves (no diagonal steps or diagonal headings)
+//  - Small heading-change penalty (+ optional preferred first direction) so paths prefer clean
+//    straight corridors and minimal 90-degree turns instead of stair-stepping or flip-flopping
+//  - Automatic cardinal adjacent-tile goal handling when the target POI itself is solid
+//  - Straight cardinal-leg waypoint extraction so spoken directions and the 2D audio beacon
+//    guide cleanly along each corridor to the exact next corner
 
 #pragma once
 #include <vector>
@@ -24,6 +26,35 @@ struct PathTile {
 
 static const int NAV_GRID_MAX = 256;
 static const int NAV_ASTAR_MAX_EXPANSIONS = 5000;
+
+// Strictly 4-cardinal compass direction (GM: +X = east, +Y = south).
+// Never returns diagonals ("northeast", "northwest", "southeast", "southwest").
+static inline const char* ComputeCardinalDirection(double fromX, double fromY, double toX, double toY) {
+    double dx = toX - fromX;
+    double dy = toY - fromY;
+    if (fabs(dx) < 1.0 && fabs(dy) < 1.0) return "here";
+    if (fabs(dx) >= fabs(dy)) {
+        return (dx > 0.0) ? "east" : "west";
+    }
+    return (dy < 0.0) ? "north" : "south";
+}
+
+// Map a cardinal direction string to A* direction index (0=north, 1=south, 2=west, 3=east), or -1.
+static inline int CardinalDirToIndex(const char* dir) {
+    if (!dir || !dir[0]) return -1;
+    if (strcmp(dir, "north") == 0) return 0;
+    if (strcmp(dir, "south") == 0) return 1;
+    if (strcmp(dir, "west")  == 0) return 2;
+    if (strcmp(dir, "east")  == 0) return 3;
+    return -1;
+}
+
+// Convert a tile step delta (dx, dy) to a strictly 4-cardinal compass direction.
+static inline const char* CardinalStepToDirection(int dx, int dy) {
+    if (dx == 0 && dy == 0) return "here";
+    if (abs(dx) >= abs(dy)) return (dx > 0) ? "east" : "west";
+    return (dy < 0) ? "north" : "south";
+}
 
 // Supercover line-of-sight check between two tile coordinates (x0, y0) and (x1, y1).
 // Returns true iff every tile touched by the segment (including both orthogonal corner tiles
@@ -66,12 +97,14 @@ static inline void NavClampToBox(double px, double py,
     outY = (py < minY) ? minY : (py > maxY ? maxY : py);
 }
 
-// 8-directional A* from (startX, startY) to a rectangular tile footprint
+// 4-cardinal A* from (startX, startY) to a rectangular tile footprint
 // [goalMinX..goalMaxX] x [goalMinY..goalMaxY] on [0..gridW) x [0..gridH).
 // - If any tile inside the footprint is walkable, stops on a walkable tile inside it.
 // - If the entire footprint is solid (1x1 chest/NPC, 1x2 Wardrobe/Mailbox/Shrine, 2x2 Tome of Credits),
 //   accepts reaching any walkable tile CARDINALLY adjacent (N/S/E/W) to ANY tile of the footprint
-//   (falling back to diagonal adjacency or solid-footprint perimeter flood-fill if all cardinal edges are blocked).
+//   (falling back to solid-footprint perimeter flood-fill if all immediate cardinal edges are blocked).
+// - preferredFirstDir (0=N, 1=S, 2=W, 3=E, -1=none) breaks ties in favor of continuing the player's
+//   current cardinal heading so open-space L-paths never flip-flop mid-walk.
 // Returns ordered tiles path[0] = start .. path.back() = reached goal tile, or empty if unreachable.
 template <typename WalkableFn>
 static std::vector<PathTile> FindPathAStarBox(
@@ -80,7 +113,8 @@ static std::vector<PathTile> FindPathAStarBox(
     int goalMaxX, int goalMaxY,
     int gridW, int gridH,
     WalkableFn&& isWalkable,
-    int maxExpansions = NAV_ASTAR_MAX_EXPANSIONS)
+    int maxExpansions = NAV_ASTAR_MAX_EXPANSIONS,
+    int preferredFirstDir = -1)
 {
     std::vector<PathTile> result;
     if (gridW <= 0 || gridH <= 0 || gridW > NAV_GRID_MAX || gridH > NAV_GRID_MAX) return result;
@@ -116,7 +150,6 @@ static std::vector<PathTile> FindPathAStarBox(
     int goalCY = (goalMinY + goalMaxY) / 2;
 
     bool acceptCardinalAdj = !anyBoxWalkable;
-    bool acceptDiagAdj = false;
     bool useMultiGoalMask = false;
     bool multiGoalMask[11][11] = {}; // offsets [-5..+5] around (goalCX, goalCY)
 
@@ -137,46 +170,27 @@ static std::vector<PathTile> FindPathAStarBox(
             }
         }
         if (!anyCard) {
-            static const int ddx4[4] = { -1, 1, -1, 1 };
-            static const int ddy4[4] = { -1, -1, 1, 1 };
-            bool anyDiag = false;
-            for (int gy = goalMinY; gy <= goalMaxY && !anyDiag; gy++) {
-                for (int gx = goalMinX; gx <= goalMaxX && !anyDiag; gx++) {
-                    for (int i = 0; i < 4; i++) {
-                        int nx = gx + ddx4[i], ny = gy + ddy4[i];
-                        if (nx >= goalMinX && nx <= goalMaxX && ny >= goalMinY && ny <= goalMaxY) continue;
-                        if (inBounds(nx, ny) && ((nx == startX && ny == startY) || isWalkable(nx, ny))) {
-                            anyDiag = true;
-                            break;
-                        }
-                    }
-                }
-            }
-            if (anyDiag) {
-                acceptDiagAdj = true;
-            } else {
-                // Multi-tile solid footprint or counter-surrounded target:
-                // flood-fill contiguous solid tiles up to radius 4 and mark their walkable cardinal perimeter.
-                bool solidVisited[11][11] = {};
-                PathTile fq[81];
-                int fh = 0, ft = 0;
-                solidVisited[5][5] = true;
-                fq[ft++] = { 0, 0 };
-                while (fh < ft) {
-                    PathTile cur = fq[fh++];
-                    for (int i = 0; i < 4; i++) {
-                        int ox = cur.x + cdx[i];
-                        int oy = cur.y + cdy[i];
-                        if (abs(ox) > 5 || abs(oy) > 5) continue;
-                        int wx = goalCX + ox, wy = goalCY + oy;
-                        if (!inBounds(wx, wy)) continue;
-                        if ((wx == startX && wy == startY) || isWalkable(wx, wy)) {
-                            multiGoalMask[oy + 5][ox + 5] = true;
-                            useMultiGoalMask = true;
-                        } else if (abs(ox) <= 4 && abs(oy) <= 4 && !solidVisited[oy + 5][ox + 5] && ft < 81) {
-                            solidVisited[oy + 5][ox + 5] = true;
-                            fq[ft++] = { ox, oy };
-                        }
+            // Multi-tile solid footprint or counter-surrounded target:
+            // flood-fill contiguous solid tiles up to radius 4 and mark their walkable cardinal perimeter.
+            bool solidVisited[11][11] = {};
+            PathTile fq[81];
+            int fh = 0, ft = 0;
+            solidVisited[5][5] = true;
+            fq[ft++] = { 0, 0 };
+            while (fh < ft) {
+                PathTile cur = fq[fh++];
+                for (int i = 0; i < 4; i++) {
+                    int ox = cur.x + cdx[i];
+                    int oy = cur.y + cdy[i];
+                    if (abs(ox) > 5 || abs(oy) > 5) continue;
+                    int wx = goalCX + ox, wy = goalCY + oy;
+                    if (!inBounds(wx, wy)) continue;
+                    if ((wx == startX && wy == startY) || isWalkable(wx, wy)) {
+                        multiGoalMask[oy + 5][ox + 5] = true;
+                        useMultiGoalMask = true;
+                    } else if (abs(ox) <= 4 && abs(oy) <= 4 && !solidVisited[oy + 5][ox + 5] && ft < 81) {
+                        solidVisited[oy + 5][ox + 5] = true;
+                        fq[ft++] = { ox, oy };
                     }
                 }
             }
@@ -189,7 +203,6 @@ static std::vector<PathTile> FindPathAStarBox(
         if (bdx == 0 && bdy == 0) return true;
         if (!acceptCardinalAdj) return false;
         if (bdx + bdy == 1) return true;
-        if (acceptDiagAdj && bdx <= 1 && bdy <= 1) return true;
         if (useMultiGoalMask) {
             int ox = x - goalCX, oy = y - goalCY;
             if (abs(ox) <= 5 && abs(oy) <= 5)
@@ -203,12 +216,13 @@ static std::vector<PathTile> FindPathAStarBox(
         return result;
     }
 
-    // Static scratch buffers (single-threaded main-thread use; avoids per-call heap churn)
-    static int gScore[NAV_GRID_MAX * NAV_GRID_MAX];
-    static int parentIdx[NAV_GRID_MAX * NAV_GRID_MAX];
-    static signed char parentDir[NAV_GRID_MAX * NAV_GRID_MAX];
-    static unsigned int closedStamp[NAV_GRID_MAX * NAV_GRID_MAX];
-    static unsigned int openStamp[NAV_GRID_MAX * NAV_GRID_MAX];
+    // Static scratch buffers keyed by (cellIdx * 4 + arrivalDir) so equal-distance paths
+    // with different headings can never shadow a fewer-turn corridor (single-threaded main-thread use).
+    static const int NAV_MAX_STATES = NAV_GRID_MAX * NAV_GRID_MAX * 4;
+    static int gScore[NAV_MAX_STATES];
+    static int parentState[NAV_MAX_STATES];
+    static unsigned int closedStamp[NAV_MAX_STATES];
+    static unsigned int openStamp[NAV_MAX_STATES];
     static unsigned int s_stamp = 0;
 
     s_stamp++;
@@ -218,96 +232,96 @@ static std::vector<PathTile> FindPathAStarBox(
         s_stamp = 1;
     }
 
+    // Manhattan heuristic (exact admissible lower bound for 4-cardinal grid movement)
     auto heuristic = [&](int x, int y) -> int {
         int dx = 0, dy = 0;
         boxDelta(x, y, dx, dy);
-        int mn = (dx < dy) ? dx : dy;
-        int mx = (dx > dy) ? dx : dy;
-        return 141 * mn + 100 * (mx - mn);
+        return 100 * (dx + dy);
     };
 
     struct PQNode {
         int f;
         int g;
-        int idx;
+        int state; // (cellIdx << 2) | arrivalDir
         bool operator>(const PQNode& o) const {
             if (f != o.f) return f > o.f;
             return g < o.g; // tie-break toward larger g (closer to goal)
         }
     };
 
+    // Strictly 4 cardinal directions: 0=north, 1=south, 2=west, 3=east
+    static const int ddx[4] = {  0,  0, -1,  1 };
+    static const int ddy[4] = { -1,  1,  0,  0 };
+
     std::priority_queue<PQNode, std::vector<PQNode>, std::greater<PQNode>> pq;
     int sIdx = cellIdx(startX, startY);
-    openStamp[sIdx] = s_stamp;
-    gScore[sIdx] = 0;
-    parentIdx[sIdx] = -1;
-    parentDir[sIdx] = -1;
-    pq.push({ heuristic(startX, startY), 0, sIdx });
-
-    // 8 directions: 0..3 cardinal, 4..7 diagonal
-    static const int ddx[8]   = {  0,  0, -1,  1, -1,  1, -1,  1 };
-    static const int ddy[8]   = { -1,  1,  0,  0, -1, -1,  1,  1 };
-    static const int dcost[8] = { 100, 100, 100, 100, 141, 141, 141, 141 };
+    for (int d = 0; d < 4; d++) {
+        int nx = startX + ddx[d];
+        int ny = startY + ddy[d];
+        if (!inBounds(nx, ny) || !isWalkable(nx, ny)) continue;
+        int nState = (cellIdx(nx, ny) << 2) | d;
+        int ng = 100 + ((preferredFirstDir >= 0 && d != preferredFirstDir) ? 4 : 0);
+        openStamp[nState] = s_stamp;
+        gScore[nState] = ng;
+        parentState[nState] = -1;
+        pq.push({ ng + heuristic(nx, ny), ng, nState });
+    }
 
     int expansions = 0;
-    int reachedIdx = -1;
+    int reachedState = -1;
 
     while (!pq.empty() && expansions < maxExpansions) {
         PQNode cur = pq.top();
         pq.pop();
-        if (closedStamp[cur.idx] == s_stamp) continue;
-        closedStamp[cur.idx] = s_stamp;
+        if (closedStamp[cur.state] == s_stamp) continue;
+        closedStamp[cur.state] = s_stamp;
         expansions++;
 
-        int cx = cur.idx % gridW;
-        int cy = cur.idx / gridW;
+        int cIdx = cur.state >> 2;
+        int prevD = cur.state & 3;
+        int cx = cIdx % gridW;
+        int cy = cIdx / gridW;
 
         if (isGoal(cx, cy)) {
-            reachedIdx = cur.idx;
+            reachedState = cur.state;
             break;
         }
 
-        int prevD = parentDir[cur.idx];
-
-        for (int d = 0; d < 8; d++) {
+        for (int d = 0; d < 4; d++) {
             int nx = cx + ddx[d];
             int ny = cy + ddy[d];
             if (!inBounds(nx, ny)) continue;
             int nIdx = cellIdx(nx, ny);
-            if (closedStamp[nIdx] == s_stamp) continue;
+            if (nIdx == sIdx) continue;
+            int nState = (nIdx << 2) | d;
+            if (closedStamp[nState] == s_stamp) continue;
 
-            // Check walkability (allow stepping onto exact goal only if goalTileWalkable)
             if (!isWalkable(nx, ny)) continue;
 
-            // Strict no-corner-cutting for diagonals
-            if (d >= 4) {
-                if (!isWalkable(cx + ddx[d], cy) || !isWalkable(cx, cy + ddy[d]))
-                    continue;
-            }
+            // Tiny turn penalty keeps corridors straight and finds the true minimum-turn path
+            int turnPen = (prevD != d) ? 8 : 0;
+            int ng = cur.g + 100 + turnPen;
 
-            // Tiny turn penalty keeps corridors straight instead of stair-stepping
-            int turnPen = (prevD >= 0 && prevD != d) ? 8 : 0;
-            int ng = cur.g + dcost[d] + turnPen;
-
-            if (openStamp[nIdx] != s_stamp || ng < gScore[nIdx]) {
-                openStamp[nIdx] = s_stamp;
-                gScore[nIdx] = ng;
-                parentIdx[nIdx] = cur.idx;
-                parentDir[nIdx] = (signed char)d;
-                pq.push({ ng + heuristic(nx, ny), ng, nIdx });
+            if (openStamp[nState] != s_stamp || ng < gScore[nState]) {
+                openStamp[nState] = s_stamp;
+                gScore[nState] = ng;
+                parentState[nState] = cur.state;
+                pq.push({ ng + heuristic(nx, ny), ng, nState });
             }
         }
     }
 
-    if (reachedIdx < 0) return result;
+    if (reachedState < 0) return result;
 
-    // Reconstruct path start -> reachedIdx
-    int cur = reachedIdx;
+    // Reconstruct path start -> reachedState
+    int curSt = reachedState;
     int safety = gridW * gridH;
-    while (cur >= 0 && safety-- > 0) {
-        result.push_back({ cur % gridW, cur / gridW });
-        cur = parentIdx[cur];
+    while (curSt >= 0 && safety-- > 0) {
+        int cIdx = curSt >> 2;
+        result.push_back({ cIdx % gridW, cIdx / gridW });
+        curSt = parentState[curSt];
     }
+    result.push_back({ startX, startY });
     std::reverse(result.begin(), result.end());
     return result;
 }
@@ -319,59 +333,49 @@ static std::vector<PathTile> FindPathAStar(
     int goalX, int goalY,
     int gridW, int gridH,
     WalkableFn&& isWalkable,
-    int maxExpansions = NAV_ASTAR_MAX_EXPANSIONS)
+    int maxExpansions = NAV_ASTAR_MAX_EXPANSIONS,
+    int preferredFirstDir = -1)
 {
     return FindPathAStarBox(startX, startY, goalX, goalY, goalX, goalY, gridW, gridH,
-                            std::forward<WalkableFn>(isWalkable), maxExpansions);
+                            std::forward<WalkableFn>(isWalkable), maxExpansions, preferredFirstDir);
 }
 
-// Given a non-empty A* path (path[0] = player tile .. path.back() = destination tile),
-// find the furthest tile index w along the path with a clear supercover line-of-sight from path[0].
-// Steering the beacon and spoken directions to path[w] smoothly leads the player around walls
-// toward the next doorway or corner, and straight to the final destination once clear.
+// Given a non-empty 4-cardinal A* path (path[0] = player tile .. path.back() = destination tile),
+// advance along the initial straight cardinal leg until the first 90-degree turn (or destination).
+// Steering the beacon and spoken directions to path[w] always produces a pure N/S/E/W corridor.
 template <typename WalkableFn>
-static int ExtractNextWaypointIndex(const std::vector<PathTile>& path, WalkableFn&& isWalkable) {
+static int ExtractNextWaypointIndex(const std::vector<PathTile>& path, WalkableFn&& /*isWalkable*/) {
     if (path.size() <= 1) return 0;
+    int stepX = path[1].x - path[0].x;
+    int stepY = path[1].y - path[0].y;
     int best = 1;
-    // Cap lookahead slightly so very long winding corridors still give timely turn cues
-    int limit = (int)path.size() - 1;
-    for (int i = limit; i >= 2; i--) {
-        if (NavHasLineOfSight(path[0].x, path[0].y, path[i].x, path[i].y, isWalkable)) {
-            best = i;
-            break;
-        }
+    for (int i = 2; i < (int)path.size(); i++) {
+        int dx = path[i].x - path[i - 1].x;
+        int dy = path[i].y - path[i - 1].y;
+        if (dx != stepX || dy != stepY) break;
+        best = i;
     }
     return best;
 }
 
-// Convert an 8-way compass direction name ("north", "northeast", ...) into tile delta (dx, dy).
-// Returns false for empty/unknown strings or "here".
+// Convert a 4-cardinal compass direction name ("north", "south", "east", "west") into tile delta (dx, dy).
+// Returns false for empty/unknown strings, diagonals, or "here".
 static inline bool NavDirectionToDelta(const char* dir, int& dx, int& dy) {
     dx = 0; dy = 0;
     if (!dir || !dir[0]) return false;
-    if (strcmp(dir, "north") == 0)     { dy = -1; return true; }
-    if (strcmp(dir, "south") == 0)     { dy =  1; return true; }
-    if (strcmp(dir, "east") == 0)      { dx =  1; return true; }
-    if (strcmp(dir, "west") == 0)      { dx = -1; return true; }
-    if (strcmp(dir, "northeast") == 0) { dx =  1; dy = -1; return true; }
-    if (strcmp(dir, "northwest") == 0) { dx = -1; dy = -1; return true; }
-    if (strcmp(dir, "southeast") == 0) { dx =  1; dy =  1; return true; }
-    if (strcmp(dir, "southwest") == 0) { dx = -1; dy =  1; return true; }
+    if (strcmp(dir, "north") == 0) { dy = -1; return true; }
+    if (strcmp(dir, "south") == 0) { dy =  1; return true; }
+    if (strcmp(dir, "east")  == 0) { dx =  1; return true; }
+    if (strcmp(dir, "west")  == 0) { dx = -1; return true; }
     return false;
 }
 
-// Returns true if taking one step from (cx, cy) along the given 8-way compass direction hits
-// an obstacle (including either orthogonal neighbor on diagonal headings, matching 4-way movement).
+// Returns true if taking one cardinal step from (cx, cy) along dir hits an obstacle.
 template <typename WalkableFn>
 static bool NavIsHeadingBlocked(int cx, int cy, const char* dir, WalkableFn&& isWalkable) {
     int dx = 0, dy = 0;
     if (!NavDirectionToDelta(dir, dx, dy)) return false;
-    if (!isWalkable(cx + dx, cy + dy)) return true;
-    if (dx != 0 && dy != 0) {
-        if (!isWalkable(cx + dx, cy) || !isWalkable(cx, cy + dy))
-            return true;
-    }
-    return false;
+    return !isWalkable(cx + dx, cy + dy);
 }
 
 // Decode Siralim Ultimate's obj_player.dir facing enum into an English compass direction.
@@ -412,3 +416,78 @@ static const MenagerieStallOffset kMenagerieStalls[6] = {
     { 160,  96, 2 }, // slot 5: global.crits[5]
     { 192, 128, 2 }, // slot 6: global.crits[6]
 };
+
+// Exact player standing offsets and facing directions for large multi-tile castle stations
+// whose per-pixel masks or hardcoded scr_PlayerIsFacingMe rules reject exterior wall interaction:
+// - Menagerie (did == 274, Nortah): verified from gml_Script_scr_PlayerIsFacingMe (0x6533592..0x6533afc),
+//   which unconditionally returns false outside these two courtyard spots.
+// - Reliquary (did == 271, Elize): verified from data.win sprite 0x21E8 (256x128, sepMasks=1),
+//   where row y+0 is non-solid, row y+32 is the solid altar counter, and y+64 is the front courtyard.
+static const MenagerieStallOffset kMenagerieNortahSpots[2] = {
+    { 160, 160, 0 }, // primary: facing south (dir = 0)
+    { 128, 192, 4 }, // alternate: facing east (dir = 4)
+};
+
+static const MenagerieStallOffset kReliquaryElizeSpots[2] = {
+    { 128,  64, 2 }, // primary: front courtyard center-right, facing north (dir = 2)
+    {  96,  64, 2 }, // alternate: front courtyard center-left, facing north (dir = 2)
+};
+
+// Resolve an exact verified standing spot for special multi-tile castle stations (did 274, did 271).
+// Returns false for normal decorations. Prefers a spot the player is already standing on,
+// then the first walkable spot, falling back to spot 0 if walkability checks fail.
+template <typename WalkableFn>
+static bool PickDecorationStandSpot(int did, double decX, double decY, int cellSize,
+                                    WalkableFn&& isTileWalkable,
+                                    double& outX, double& outY, int& outFace,
+                                    int playerTX = -999, int playerTY = -999) {
+    const MenagerieStallOffset* spots = NULL;
+    int count = 0;
+    if (did == 274) {
+        spots = kMenagerieNortahSpots;
+        count = 2;
+    } else if (did == 271) {
+        spots = kReliquaryElizeSpots;
+        count = 2;
+    } else {
+        return false;
+    }
+
+    auto toTile = [&](double v) -> int {
+        return (cellSize > 0) ? (int)floor((v + cellSize * 0.5) / cellSize) : 0;
+    };
+
+    // If the player is already standing on any valid spot for this station, keep that spot.
+    if (playerTX >= 0 && playerTY >= 0 && cellSize > 0) {
+        for (int i = 0; i < count; i++) {
+            double sx = decX + spots[i].standDx;
+            double sy = decY + spots[i].standDy;
+            if (toTile(sx) == playerTX && toTile(sy) == playerTY) {
+                outX = sx;
+                outY = sy;
+                outFace = spots[i].faceDir;
+                return true;
+            }
+        }
+    }
+
+    // Otherwise pick the first walkable valid spot (e.g. falls back if primary is blocked by a prop).
+    for (int i = 0; i < count; i++) {
+        double sx = decX + spots[i].standDx;
+        double sy = decY + spots[i].standDy;
+        int tx = toTile(sx);
+        int ty = toTile(sy);
+        if (cellSize <= 0 || isTileWalkable(tx, ty)) {
+            outX = sx;
+            outY = sy;
+            outFace = spots[i].faceDir;
+            return true;
+        }
+    }
+
+    // Fallback to primary spot even if temporarily occupied
+    outX = decX + spots[0].standDx;
+    outY = decY + spots[0].standDy;
+    outFace = spots[0].faceDir;
+    return true;
+}
