@@ -1,7 +1,7 @@
 Siralim Ultimate Accessibility Mod
 ===================================
 
-Play Siralim Ultimate with a screen reader (NVDA / Tolk). Menus,
+Play Siralim Ultimate with a screen reader. Menus,
 dialogs, battles, quests, tutorials, character sheets, teleporter
 details, and dungeon navigation are spoken directly from the game
 without OCR. In the overworld and in realms you can pick a point of
@@ -12,7 +12,9 @@ you are not navigating. The mod does not modify any game files.
 
 Requirements:
 - Siralim Ultimate on Steam (Windows 64-bit)
-- NVDA screen reader (running before launching the game)
+- A screen reader: NVDA, ZDSR, JAWS, or another one supported by the
+  Prism speech library. With no screen reader running, the mod speaks
+  with a Windows voice.
 
 
 INSTALLATION
@@ -24,7 +26,7 @@ Easiest: the installer
 2. Close the game, run the installer, and follow the steps. It finds
    your Siralim Ultimate folder through Steam automatically (you can
    change it on the folder page if needed).
-3. Start NVDA first, then launch Siralim Ultimate through Steam.
+3. Start your screen reader first, then launch Siralim Ultimate through Steam.
    You should hear "Siralim accessibility mod version ... loaded".
 
 To update later, just run any copy of the installer you have. Each
@@ -33,16 +35,15 @@ whether your mod needs updating, and asks before installing. If a
 newer version exists, it offers to download and start it for you.
 
 Manual install (zip)
-1. Copy these 3 files from the zip into your Siralim Ultimate game
+1. Copy these 2 files from the zip into your Siralim Ultimate game
    folder:
    - version.dll
-   - Tolk.dll
-   - nvdaControllerClient64.dll
+   - prism.dll
 
    To find your game folder in Steam: right-click Siralim Ultimate,
    choose Properties, Installed Files, then Browse. Usually:
    C:\Program Files (x86)\Steam\steamapps\common\Siralim Ultimate
-2. Start NVDA first, then launch Siralim Ultimate through Steam.
+2. Start your screen reader first, then launch Siralim Ultimate through Steam.
 
 
 HOTKEYS (the game's own controls continue to work normally)
@@ -146,14 +147,18 @@ UNINSTALLING
 If you used the installer: open Windows Settings, Apps, Installed
 apps, and uninstall "Siralim Ultimate Accessibility Mod".
 
-If you installed manually: delete version.dll, Tolk.dll, and
-nvdaControllerClient64.dll from your Siralim Ultimate game folder.
+If you installed manually: delete version.dll and prism.dll from
+your Siralim Ultimate game folder.
 
 
 TROUBLESHOOTING
 ===============
 
-- No speech: Make sure NVDA is running before launching the game.
+- No speech: Make sure prism.dll is in the game folder next to
+  version.dll. The "Speech:" lines in accessibility_proxy.log in the
+  game folder say which screen reader the mod uses.
+- A Windows voice speaks instead of your screen reader: Start the
+  screen reader. The mod switches to it within a few seconds.
 - Need to report a bug: Press F12 in-game to turn on debug logging,
   reproduce the issue, and share accessibility_proxy.log from your
   game folder.

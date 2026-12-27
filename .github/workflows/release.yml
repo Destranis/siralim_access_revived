@@ -48,7 +48,7 @@ jobs:
           cd src
           g++ -std=c++17 -O2 -shared -static -static-libgcc -static-libstdc++ -DWIN32 -D_WINDOWS \
               -DMOD_VERSION="\"$VER\"" -o version.dll version_proxy.cpp \
-              -lwinmm -luser32 -ladvapi32 -lversion
+              -lwinmm -luser32 -ladvapi32 -lversion -lole32
           # The shipped DLL must not depend on the MinGW runtime DLLs.
           if objdump -p version.dll | grep -iE "libgcc|libstdc|libwinpthread"; then
             echo "version.dll depends on MinGW runtime DLLs"; exit 1
@@ -56,12 +56,13 @@ jobs:
           g++ -std=c++17 -O2 -o graph_tests.exe graph_tests.cpp && ./graph_tests.exe
           g++ -std=c++17 -O2 -o nav_tests.exe nav_tests.cpp && ./nav_tests.exe
           g++ -std=c++17 -O2 -DWIN32 -D_WINDOWS -o tests.exe tests.cpp -lwinmm && ./tests.exe
+          g++ -std=c++17 -O2 -o speech_tests.exe speech_tests.cpp -lole32 && ./speech_tests.exe
 
       - name: Stage files
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force stage, out | Out-Null
-          Copy-Item src\version.dll, redist\Tolk.dll, redist\nvdaControllerClient64.dll, dist\README.txt stage\
+          Copy-Item src\version.dll, redist\prism.dll, redist\prism-LICENSES.txt, dist\README.txt stage\
 
       - name: Build installer
         shell: pwsh

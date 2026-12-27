@@ -35,6 +35,7 @@
 #include "spec_data.h"
 #include "tutorial_data.h"
 #include "realm_format.h"
+#include "speech.h"
 #include "nav/manager.h"   // Graph A11y kernel + navigator (Phase 4 rearchitecture)
 
 // ============================================================
@@ -527,6 +528,21 @@ static const char* SpecClassByGameId(int gameId) {
 static FILE* g_logFile = NULL;
 static bool g_debugMode = false;  // Toggled by F12 — verbose logging when on
 
+// Writes the whole line in one call, so lines from different threads do not mix.
+static void WriteLogLine(const char* fmt, va_list args) {
+    va_list measure;
+    va_copy(measure, args);
+    const int len = vsnprintf(NULL, 0, fmt, measure);
+    va_end(measure);
+    if (len < 0) return;
+    std::string line((size_t)len + 1, '\0');
+    vsnprintf(&line[0], line.size(), fmt, args);
+    time_t now = time(NULL);
+    struct tm* t = localtime(&now);
+    fprintf(g_logFile, "[%02d:%02d:%02d] %s\n", t->tm_hour, t->tm_min, t->tm_sec, line.c_str());
+    fflush(g_logFile);
+}
+
 static void LogMsg(const char* fmt, ...) {
     if (!g_logFile) {
         char logPath[MAX_PATH];
@@ -538,16 +554,10 @@ static void LogMsg(const char* fmt, ...) {
         g_logFile = fopen(logPath, "a");
     }
     if (g_logFile) {
-        time_t now = time(NULL);
-        struct tm* t = localtime(&now);
-        fprintf(g_logFile, "[%02d:%02d:%02d] ", t->tm_hour, t->tm_min, t->tm_sec);
-
         va_list args;
         va_start(args, fmt);
-        vfprintf(g_logFile, fmt, args);
+        WriteLogLine(fmt, args);
         va_end(args);
-        fprintf(g_logFile, "\n");
-        fflush(g_logFile);
     }
 }
 
@@ -555,138 +565,41 @@ static void LogMsg(const char* fmt, ...) {
 static void DebugLog(const char* fmt, ...) {
     if (!g_debugMode) return;
     if (!g_logFile) return;
-    time_t now = time(NULL);
-    struct tm* t = localtime(&now);
-    fprintf(g_logFile, "[%02d:%02d:%02d] ", t->tm_hour, t->tm_min, t->tm_sec);
     va_list args;
     va_start(args, fmt);
-    vfprintf(g_logFile, fmt, args);
+    WriteLogLine(fmt, args);
     va_end(args);
-    fprintf(g_logFile, "\n");
-    fflush(g_logFile);
 }
 
 // ============================================================
-// Tolk Text-to-Speech (screen reader output via NVDA/JAWS/etc)
+// Speech (NVDA, ZDSR, JAWS, ... or a Windows voice, via Prism)
 // ============================================================
 
-typedef void (__cdecl *Tolk_Load_t)();
-typedef void (__cdecl *Tolk_Unload_t)();
-typedef bool (__cdecl *Tolk_IsLoaded_t)();
-typedef bool (__cdecl *Tolk_HasSpeech_t)();
-typedef bool (__cdecl *Tolk_Output_t)(const wchar_t* str, bool interrupt);
-typedef bool (__cdecl *Tolk_Speak_t)(const wchar_t* str, bool interrupt);
-typedef bool (__cdecl *Tolk_Silence_t)();
-typedef const wchar_t* (__cdecl *Tolk_DetectScreenReader_t)();
+static speech::Worker* g_speech = nullptr;   // never deleted, see speech.h
 
-static HMODULE g_tolkDll = NULL;
-static Tolk_Load_t fn_Tolk_Load = NULL;
-static Tolk_Unload_t fn_Tolk_Unload = NULL;
-static Tolk_Output_t fn_Tolk_Output = NULL;
-static Tolk_Speak_t fn_Tolk_Speak = NULL;
-static Tolk_Silence_t fn_Tolk_Silence = NULL;
-static Tolk_DetectScreenReader_t fn_Tolk_DetectScreenReader = NULL;
-static Tolk_HasSpeech_t fn_Tolk_HasSpeech = NULL;
-static bool g_tolkReady = false;
-
-static bool InitTolk() {
-    // Load Tolk.dll from the game directory
-    char dllPath[MAX_PATH];
-    GetModuleFileNameA(NULL, dllPath, MAX_PATH);
-    char* lastSlash = strrchr(dllPath, '\\');
-    if (lastSlash) strcpy(lastSlash + 1, "Tolk.dll");
-
-    g_tolkDll = LoadLibraryA(dllPath);
-    if (!g_tolkDll) {
-        LogMsg("Tolk: Could not load %s (error %lu)", dllPath, GetLastError());
-        return false;
+// Starts the speech thread. prism.dll is expected next to the game exe, like version.dll.
+static void InitSpeech() {
+    if (g_speech) return;
+    wchar_t path[MAX_PATH];
+    const DWORD len = GetModuleFileNameW(NULL, path, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH) {
+        LogMsg("Speech: could not find the game folder (error %lu)", GetLastError());
+        return;
     }
+    std::wstring dll(path, len);
+    dll.resize(dll.find_last_of(L'\\') + 1);
+    dll += L"prism.dll";
 
-    fn_Tolk_Load = (Tolk_Load_t)GetProcAddress(g_tolkDll, "Tolk_Load");
-    fn_Tolk_Unload = (Tolk_Unload_t)GetProcAddress(g_tolkDll, "Tolk_Unload");
-    fn_Tolk_Output = (Tolk_Output_t)GetProcAddress(g_tolkDll, "Tolk_Output");
-    fn_Tolk_Speak = (Tolk_Speak_t)GetProcAddress(g_tolkDll, "Tolk_Speak");
-    fn_Tolk_Silence = (Tolk_Silence_t)GetProcAddress(g_tolkDll, "Tolk_Silence");
-    fn_Tolk_DetectScreenReader = (Tolk_DetectScreenReader_t)GetProcAddress(g_tolkDll, "Tolk_DetectScreenReader");
-    fn_Tolk_HasSpeech = (Tolk_HasSpeech_t)GetProcAddress(g_tolkDll, "Tolk_HasSpeech");
-
-    if (!fn_Tolk_Load || !fn_Tolk_Output) {
-        LogMsg("Tolk: Missing required exports");
-        FreeLibrary(g_tolkDll);
-        g_tolkDll = NULL;
-        return false;
+    speech::Log log;
+    log.info  = [](const char* line) { LogMsg("%s", line); };
+    log.debug = [](const char* line) { DebugLog("%s", line); };
+    speech::Worker* worker = new speech::Worker();
+    if (!worker->Start(dll, log)) {
+        LogMsg("Speech: could not start the speech thread (error %lu)", GetLastError());
+        delete worker;
+        return;
     }
-
-    fn_Tolk_Load();
-
-    const wchar_t* sr = fn_Tolk_DetectScreenReader ? fn_Tolk_DetectScreenReader() : NULL;
-    if (sr) {
-        LogMsg("Tolk: Detected screen reader: %ls", sr);
-    } else {
-        LogMsg("Tolk: No screen reader detected (will use SAPI fallback if available)");
-    }
-
-    bool hasSpeech = fn_Tolk_HasSpeech ? fn_Tolk_HasSpeech() : false;
-    LogMsg("Tolk: HasSpeech = %s", hasSpeech ? "true" : "false");
-
-    g_tolkReady = true;
-    LogMsg("Tolk: Initialized successfully");
-    return true;
-}
-
-// Re-initialize Tolk (unload + load) — needed after game load
-// because the game may reinitialize COM and break Tolk's connection
-static void ReinitTolk() {
-    if (!fn_Tolk_Unload || !fn_Tolk_Load) return;
-    LogMsg("Tolk: Reinitializing...");
-    fn_Tolk_Unload();
-    fn_Tolk_Load();
-    const wchar_t* sr = fn_Tolk_DetectScreenReader ? fn_Tolk_DetectScreenReader() : NULL;
-    LogMsg("Tolk: Reinit complete, screen reader: %ls", sr ? sr : L"(none)");
-}
-
-static bool g_needTolkReinit = false;  // set when title menu dies (game loads)
-
-// Direct NVDA controller client — bypasses Tolk for more reliable speech
-typedef long (__stdcall *nvdaController_speakText_t)(const wchar_t* text);
-typedef long (__stdcall *nvdaController_cancelSpeech_t)();
-typedef long (__stdcall *nvdaController_testIfRunning_t)();
-
-static HMODULE g_nvdaDll = NULL;
-static nvdaController_speakText_t fn_nvda_speakText = NULL;
-static nvdaController_cancelSpeech_t fn_nvda_cancelSpeech = NULL;
-static nvdaController_testIfRunning_t fn_nvda_testIfRunning = NULL;
-static bool g_nvdaReady = false;
-
-static bool InitNVDA() {
-    if (g_nvdaReady) return true;
-
-    char dllPath[MAX_PATH];
-    GetModuleFileNameA(NULL, dllPath, MAX_PATH);
-    char* lastSlash = strrchr(dllPath, '\\');
-    if (lastSlash) strcpy(lastSlash + 1, "nvdaControllerClient64.dll");
-
-    g_nvdaDll = LoadLibraryA(dllPath);
-    if (!g_nvdaDll) {
-        LogMsg("NVDA: Could not load %s (error %lu)", dllPath, GetLastError());
-        return false;
-    }
-
-    fn_nvda_speakText = (nvdaController_speakText_t)GetProcAddress(g_nvdaDll, "nvdaController_speakText");
-    fn_nvda_cancelSpeech = (nvdaController_cancelSpeech_t)GetProcAddress(g_nvdaDll, "nvdaController_cancelSpeech");
-    fn_nvda_testIfRunning = (nvdaController_testIfRunning_t)GetProcAddress(g_nvdaDll, "nvdaController_testIfRunning");
-
-    if (!fn_nvda_speakText) {
-        LogMsg("NVDA: Missing nvdaController_speakText export");
-        FreeLibrary(g_nvdaDll);
-        g_nvdaDll = NULL;
-        return false;
-    }
-
-    long running = fn_nvda_testIfRunning ? fn_nvda_testIfRunning() : -1;
-    LogMsg("NVDA: Controller loaded, testIfRunning=%ld (0=running)", running);
-    g_nvdaReady = true;
-    return true;
+    g_speech = worker;
 }
 
 // Expand common Siralim inline icon tags into localized readable words (stats, arrows, resources, history).
@@ -1130,29 +1043,15 @@ static void SpeakText(const char* text, bool interrupt = true) {
     // Don't speak if cleaning removed all content (e.g. icon-only tags like [lanhl1])
     if (cleaned[0] == '\0') return;
 
-    // Convert UTF-8 to wide string
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, cleaned, -1, NULL, 0);
-    if (wlen <= 0) return;
+    if (!g_speech) return;
 
-    wchar_t* wtext = (wchar_t*)malloc(wlen * sizeof(wchar_t));
-    if (!wtext) return;
-    MultiByteToWideChar(CP_UTF8, 0, cleaned, -1, wtext, wlen);
-
-    // Try direct NVDA controller first (more reliable), fall back to Tolk
-    bool spoken = false;
-    if (g_nvdaReady && fn_nvda_speakText) {
-        if (interrupt && fn_nvda_cancelSpeech) {
-            fn_nvda_cancelSpeech();
-        }
-        long hr = fn_nvda_speakText(wtext);
-        spoken = (hr == 0);
-        DebugLog("SPEAK NVDA %s (hr=%ld): \"%s\"", spoken ? "OK" : "FAILED", hr, cleaned);
-    }
-    if (!spoken && g_tolkReady && fn_Tolk_Output) {
-        bool result = fn_Tolk_Output(wtext, interrupt);
-        DebugLog("SPEAK TOLK %s: \"%s\"", result ? "OK" : "FAILED", cleaned);
-    }
-    free(wtext);
+    // Prism refuses invalid UTF-8, and the game's text buffers can cut a character in half.
+    // Going through UTF-16 replaces such leftovers instead of losing the whole message.
+    static wchar_t wide[sizeof(cleaned)];
+    static char utf8[sizeof(cleaned) * 3];
+    if (MultiByteToWideChar(CP_UTF8, 0, cleaned, -1, wide, (int)(sizeof(wide) / sizeof(wide[0]))) <= 0) return;
+    if (WideCharToMultiByte(CP_UTF8, 0, wide, -1, utf8, (int)sizeof(utf8), NULL, NULL) <= 0) return;
+    g_speech->Say(utf8, interrupt);
 }
 
 // ============================================================
@@ -9629,14 +9528,7 @@ static void RegisterTitleMenuScreen(nav::ScreenManager& mgr) {
     g_titleMenuScreen.OnPush   = []() { TitleMenuResetSync(); };
     g_titleMenuScreen.OnFocus  = []() { TitleMenuResetSync(); TitleMenuSyncSelection(true); };
     g_titleMenuScreen.OnUpdate = []() { TitleMenuSyncSelection(false); };
-    g_titleMenuScreen.OnPop    = []() {
-        TitleMenuResetSync();
-        // When obj_titlemenu dies to load a save into the castle, game loading can disrupt COM;
-        // preserve the Tolk reinit (skip when transitioning to obj_credits so Credits speech isn't cut off).
-        if (TitleMenuInstId() <= 0 && CreditsInstId() <= 0) {
-            g_needTolkReinit = true;
-        }
-    };
+    g_titleMenuScreen.OnPop    = []() { TitleMenuResetSync(); };
     mgr.Register(&g_titleMenuScreen);
 }
 
@@ -16053,19 +15945,7 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
         g_savedSelf = self;
         g_savedOther = other;
 
-        // Initialize speech output on the MAIN thread
-        // Try direct NVDA controller first (bypasses Tolk COM issues)
-        if (!g_nvdaReady) {
-            InitNVDA();
-        }
-        // Also init Tolk as fallback
-        if (!g_tolkReady) {
-            if (InitTolk()) {
-                LogMsg("Tolk initialized on main thread");
-            } else {
-                LogMsg("WARNING: Tolk init failed on main thread");
-            }
-        }
+        InitSpeech();
 
         HMODULE exeMod = GetModuleHandleA(NULL);
         g_exeBase = (BYTE*)exeMod;
@@ -16466,12 +16346,6 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
                 g_languageDetected = true;
                 LogMsg("Language detection: global.language not found, defaulting to English");
             }
-        }
-
-        // Reinitialize Tolk if needed (after game load breaks COM)
-        if (g_needTolkReinit) {
-            g_needTolkReinit = false;
-            ReinitTolk();
         }
 
         // --- K. Every frame: keyboard input for navigation ---
@@ -17207,11 +17081,6 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
             } else {
                 // Object died — clear active menu
                 DebugLog("Active menu obj[%d] died", g_activeMenuObjIdx);
-                // If the title menu just died, the game is loading into the castle
-                // Reinitialize Tolk because the game's load process can break COM
-                if (g_activeMenuObjIdx == g_objIdx_titleMenu) {
-                    g_needTolkReinit = true;
-                }
                 g_activeMenuObjIdx = -1;
                 g_activeMenuInstId = -1;
                 g_activeMenuSel = -999;
@@ -18674,10 +18543,6 @@ static const char* PIPE_NAME = "\\\\.\\pipe\\SiralimAccessTTS";
 static DWORD WINAPI AccessibilityThread(LPVOID param) {
     LogMsg("Background thread started (TID: %lu)", GetCurrentThreadId());
 
-    // NOTE: Tolk is initialized on the main thread (PROBE_SETUP) because
-    // Tolk uses COM, which is apartment-threaded. SpeakText is called from
-    // the main thread, so Tolk_Load must also happen there.
-
     // Create named pipe for TTS output
     HANDLE pipe = CreateNamedPipeA(
         PIPE_NAME,
@@ -18746,10 +18611,6 @@ static DWORD WINAPI AccessibilityThread(LPVOID param) {
         DisconnectNamedPipe(pipe);
         CloseHandle(pipe);
     }
-
-    // Clean up Tolk
-    if (fn_Tolk_Unload) fn_Tolk_Unload();
-    if (g_tolkDll) FreeLibrary(g_tolkDll);
 
     LogMsg("Background thread stopped");
     return 0;

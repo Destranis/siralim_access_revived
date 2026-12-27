@@ -17,8 +17,10 @@ focusable nodes with announce-once speech). The design is in
 - `src/graph/`: the accessibility kernel (header-only, standard library only).
 - `src/nav/`: navigator and screen manager that sit between the kernel and the game.
 - `src/*.h`: data tables and subsystems (pathfinding, points of interest, audio beacon, …).
-- `src/tests.cpp`, `src/graph_tests.cpp`, `src/nav_tests.cpp`: test suites.
-- `redist/`: Tolk and the NVDA controller client, shipped with the mod.
+- `src/tests.cpp`, `src/graph_tests.cpp`, `src/nav_tests.cpp`, `src/speech_tests.cpp`:
+  test suites.
+- `src/speech.h`: speech output through Prism, on its own thread. `src/prism/` holds Prism's headers.
+- `redist/`: `prism.dll` (Prism v0.18.4) and its licenses, shipped with the mod.
 - `installer/SiralimAccessMod.iss`: Inno Setup installer script.
 - `dist/README.txt`: the player README that ships in every release.
 - `tools/yyc_disasm/`: Python helpers that disassemble the game's compiled GML events, used to
@@ -31,7 +33,7 @@ You need MinGW-w64 g++ (for example WinLibs UCRT, or MSYS2 UCRT64). Visual Studi
 
 ```
 cd src
-g++ -std=c++17 -O2 -shared -static -static-libgcc -static-libstdc++ -DWIN32 -D_WINDOWS -o version.dll version_proxy.cpp -lwinmm -luser32 -ladvapi32 -lversion
+g++ -std=c++17 -O2 -shared -static -static-libgcc -static-libstdc++ -DWIN32 -D_WINDOWS -o version.dll version_proxy.cpp -lwinmm -luser32 -ladvapi32 -lversion -lole32
 ```
 
 The static flags matter: without them the DLL needs MinGW's runtime DLLs and crashes on other
@@ -43,9 +45,12 @@ Tests:
 g++ -std=c++17 -O2 -o graph_tests.exe graph_tests.cpp && graph_tests.exe
 g++ -std=c++17 -O2 -o nav_tests.exe nav_tests.cpp && nav_tests.exe
 g++ -std=c++17 -O2 -DWIN32 -D_WINDOWS -o tests.exe tests.cpp -lwinmm && tests.exe
+g++ -std=c++17 -O2 -o speech_tests.exe speech_tests.cpp -lole32 && speech_tests.exe
 ```
 
-To try a build, copy `version.dll` (plus the two DLLs from `redist/`) into the game folder.
+`speech_tests.exe --live <full path of prism.dll>` speaks two sentences through your screen reader.
+
+To try a build, copy `version.dll` (plus `prism.dll` from `redist/`) into the game folder.
 
 ## Releases
 
