@@ -19,6 +19,6 @@ Press F1 in-game to hear all mod keys. The README installed next to the mod has 
 - The mod now speaks through **Prism** instead of Tolk. Besides NVDA it supports ZDSR, JAWS and other
   screen readers, and it uses a Windows voice when no screen reader is running. You can start, close
   or change your screen reader while the game is running. Messages are also sent to a braille display.
-- Stopping navigation moved from Escape to **Backspace**. Escape now only opens the game menu as
-  usual, and Backspace stops guidance without opening any menu. Backspace is ignored while you are
-  typing in a text box (for example naming a creature), so it still deletes characters there.
+- The installer now installs `prism.dll` and removes the old `Tolk.dll` and
+  `nvdaControllerClient64.dll` from the game folder.
+- Thanks to mojsior for this contribution.
