@@ -1,6 +1,6 @@
 ; Inno Setup script for the Siralim Ultimate Accessibility Mod.
 ; Built by the release workflow:  ISCC /DAppVersion=1.0 /DStageDir=..\stage installer\SiralimAccessMod.iss
-; The installer copies the mod's three DLLs into the Siralim Ultimate game folder (found through
+; The installer copies the mod's two DLLs into the Siralim Ultimate game folder (found through
 ; Steam), and registers an uninstaller that removes exactly those files again.
 ; On every start it asks GitHub for the newest release, tells the user whether the mod needs
 ; updating, and asks before installing. If this installer itself is older than the newest release,
@@ -48,13 +48,18 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Messages]
 SelectDirLabel3=Setup will install the accessibility mod into your Siralim Ultimate game folder. This is normally found automatically through Steam.
 SelectDirBrowseLabel=To continue, click Next. If this is not your Siralim Ultimate folder (the one containing SiralimUltimate.exe), click Browse.
-FinishedLabel=The accessibility mod is installed. Start NVDA first, then launch Siralim Ultimate through Steam. You should hear "Siralim accessibility mod version {#AppVersion} loaded".
+FinishedLabel=The accessibility mod is installed. Start your screen reader first, then launch Siralim Ultimate through Steam. You should hear "Siralim accessibility mod version {#AppVersion} loaded".
 
 [Files]
 Source: "{#StageDir}\version.dll";                 DestDir: "{app}"; Flags: ignoreversion
-Source: "{#StageDir}\Tolk.dll";                    DestDir: "{app}"; Flags: ignoreversion
-Source: "{#StageDir}\nvdaControllerClient64.dll";  DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\prism.dll";                   DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\prism-LICENSES.txt";          DestDir: "{app}\SiralimAccessMod"; Flags: ignoreversion
 Source: "{#StageDir}\README.txt";                  DestDir: "{app}\SiralimAccessMod"; Flags: ignoreversion
+
+[InstallDelete]
+; Speech libraries of mod versions before Prism.
+Type: files; Name: "{app}\Tolk.dll"
+Type: files; Name: "{app}\nvdaControllerClient64.dll"
 
 [Run]
 Filename: "{app}\SiralimAccessMod\README.txt"; Description: "Open the mod's README (hotkeys and help)"; Flags: postinstall shellexec skipifsilent unchecked
