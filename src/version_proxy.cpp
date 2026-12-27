@@ -1600,12 +1600,15 @@ static GM_BuiltinFunc g_fn_ds_list_find_value = NULL;
 static GM_BuiltinFunc g_fn_ds_list_find_index = NULL;  // exe + 0x78fa960
 static GM_BuiltinFunc g_fn_position_meeting = NULL;
 static GM_BuiltinFunc g_fn_instance_position = NULL;
+static GM_BuiltinFunc g_fn_place_free = NULL;
 
 // Compiled YYC script & context helpers (verified from obj_artifactbox_Draw_64 in SiralimUltimate.exe)
 typedef RValue* (__cdecl *YYGML_ScriptFn)(CInstance* self, CInstance* other, RValue& result, int argc, RValue** argv);
 typedef void    (__cdecl *YYGML_PushCtxFn)(CInstance* self);
 typedef void    (__cdecl *YYGML_PopCtxFn)(int count);
 typedef void    (__cdecl *YYGML_FreeRVFn)(RValue* rv);
+typedef void*   (__cdecl *YYGML_InstIterInitFn)(void* iterBuf, int idOrObj, CInstance* self, CInstance* other, bool flag);
+typedef CInstance* (__cdecl *YYGML_InstIterFirstFn)(void* iterBuf);
 
 static YYGML_ScriptFn  g_fn_inv_ItemGetName        = NULL; // exe + 0x1d388f0
 static YYGML_ScriptFn  g_fn_inv_ItemGetDescription = NULL; // exe + 0x1d323d0
@@ -1668,6 +1671,8 @@ static YYGML_ScriptFn  g_fn_scr_DecorationCatName     = NULL; // exe + 0x5f4c830
 static YYGML_PushCtxFn g_fn_push_ctx                   = NULL; // exe + 0x7895860
 static YYGML_PopCtxFn  g_fn_pop_ctx                = NULL; // exe + 0x78957b0
 static YYGML_FreeRVFn  g_fn_free_rvalue            = NULL; // exe + 0x28c140
+static YYGML_InstIterInitFn  g_fn_inst_iter_init   = NULL; // exe + 0x7940290
+static YYGML_InstIterFirstFn g_fn_inst_iter_first  = NULL; // exe + 0x79404d0
 
 // GameMaker RefString structure (for constructing string RValues)
 struct RefString {
@@ -2077,6 +2082,9 @@ static int g_objIdx_ground = -1;
 static int g_objIdx_interact = -1;
 static int g_objIdx_collision = -1;
 static int g_objIdx_castledebris = -1;
+static int g_objIdx_decoration = -1;
+static int g_objIdx_debris = -1;
+static int g_objIdx_npc = -1;
 static int g_objIdx_creature = -1;  // obj_creature — party/enemy creatures in battle
 
 // Player position (updated every 3 frames during PROBE_ACTIVE)
@@ -15397,16 +15405,30 @@ static int ProbeInstanceVariables(CInstance* self, CInstance* other, double inst
     return found;
 }
 
+// Resolve a live GameMaker CInstance* from an instance ID (>= 100000) or object index (< 100000)
+// using the exact CInstanceIterator pair called by variable_instance_get (0x7940290 / 0x79404d0).
+// Validates the returned pointer and live-instance marker (+0x7C == 1) before returning.
+static CInstance* ResolveInstancePtr(CInstance* self, CInstance* other, int idOrObj) {
+    if (!g_fn_inst_iter_init || !g_fn_inst_iter_first || idOrObj < 0) return NULL;
+    alignas(16) unsigned char iterBuf[128];
+    memset(iterBuf, 0, sizeof(iterBuf));
+    g_fn_inst_iter_init(iterBuf, idOrObj, self, other, false);
+    CInstance* inst = g_fn_inst_iter_first(iterBuf);
+    if (!inst || !IsReadablePtr(inst, 0x100)) return NULL;
+    if (*(int*)((BYTE*)inst + 0x7C) != 1) return NULL;
+    return inst;
+}
+
 // ============================================================
 // Navigation system headers (POI, audio beacon, pathfinding)
 // ============================================================
-#include "audio_beacon.h"
 #include "pathfinder.h"
+#include "audio_beacon.h"
 #include "poi_system.h"
 #include "poi_audio.h"
 #include "navigation_grid.h"
 
-// Player facing in degrees (obj_player.dir: 0 = east, 90 = north), -1 if unknown.
+// Player facing enum (obj_player.dir: 0=south, 2=north, 4=east, 6=west), -1 if unknown.
 static int PlayerFacingDeg() {
     if (g_objIdx_player < 0) return -1;
     double id = GetInstanceId(g_savedSelf, g_savedOther, g_objIdx_player);
@@ -15798,6 +15820,7 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
             { 0x78fa960, &g_fn_ds_list_find_index,          "ds_list_find_index" },
             { 0x790b7f0, &g_fn_position_meeting,            "position_meeting" },
             { 0x7908c40, &g_fn_instance_position,           "instance_position" },
+            { 0x790b150, &g_fn_place_free,                  "place_free" },
         };
         int numFuncs = sizeof(funcs) / sizeof(funcs[0]);
         int found = 0;
@@ -15876,6 +15899,8 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
         if (IsValidCodePtr(g_exeBase + 0x7895860)) g_fn_push_ctx                 = (YYGML_PushCtxFn)(g_exeBase + 0x7895860);
         if (IsValidCodePtr(g_exeBase + 0x78957b0)) g_fn_pop_ctx                = (YYGML_PopCtxFn)(g_exeBase + 0x78957b0);
         if (IsValidCodePtr(g_exeBase + 0x028c140)) g_fn_free_rvalue            = (YYGML_FreeRVFn)(g_exeBase + 0x028c140);
+        if (IsValidCodePtr(g_exeBase + 0x7940290)) g_fn_inst_iter_init         = (YYGML_InstIterInitFn)(g_exeBase + 0x7940290);
+        if (IsValidCodePtr(g_exeBase + 0x79404d0)) g_fn_inst_iter_first        = (YYGML_InstIterFirstFn)(g_exeBase + 0x79404d0);
         LogMsg("  YYC helpers: getName=%p getDesc=%p condName=%p condDesc=%p lcz=%p biome=%p bgod=%p rboost=%p rprop=%p elvl=%p pers=%p/%p/%p push=%p pop=%p free=%p",
             (void*)g_fn_inv_ItemGetName, (void*)g_fn_inv_ItemGetDescription,
             (void*)g_fn_scr_RawConditionName, (void*)g_fn_scr_ConditionDesc,
@@ -16007,7 +16032,7 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
             else if (strcmp(n, "obj_netherstoneview") == 0) g_objIdx_netherstoneview = objIdx;
             else if (strcmp(n, "obj_conversion") == 0) g_objIdx_conversion = objIdx;
             else if (strcmp(n, "obj_transmogrify") == 0) g_objIdx_transmogrify = objIdx;
-            else if (strcmp(n, "obj_godforge") == 0) g_objIdx_godforge = objIdx;
+            if (strcmp(n, "obj_godforge") == 0) g_objIdx_godforge = objIdx;
             else if (strcmp(n, "obj_godforge_choose") == 0) g_objIdx_godforge_choose = objIdx;
             else if (strcmp(n, "obj_reliquary") == 0) g_objIdx_reliquary = objIdx;
             else if (strcmp(n, "obj_relicmeta") == 0) g_objIdx_relicmeta = objIdx;
@@ -16083,6 +16108,9 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
             else if (strcmp(n, "obj_interact") == 0) g_objIdx_interact = objIdx;
             else if (strcmp(n, "obj_collision") == 0) g_objIdx_collision = objIdx;
             else if (strcmp(n, "obj_castledebris") == 0) g_objIdx_castledebris = objIdx;
+            else if (strcmp(n, "obj_decoration") == 0) g_objIdx_decoration = objIdx;
+            else if (strcmp(n, "obj_debris") == 0) g_objIdx_debris = objIdx;
+            else if (strcmp(n, "obj_npc") == 0) g_objIdx_npc = objIdx;
             else if (strcmp(n, "obj_creature") == 0) g_objIdx_creature = objIdx;
             else if (strcmp(n, "obj_realmselector") == 0) g_objIdx_realmselector = objIdx;
             // POI object resolution (NPCs, chests, shrines, portals, breakables)

@@ -93,6 +93,24 @@ static const char* GetDecorationNameEn(int did) {
     return NULL;
 }
 
+// Find canonical English decoration name by matching a live localized name from scr_DecorationName(did).
+// Avoids row-number drift in decorations.csv (e.g., did=1100 Nether Shop, did=1266 Tome of Credits).
+static const char* FindCanonicalDecorationNameByLocalized(const char* locName) {
+    if (!locName || !locName[0]) return NULL;
+    if (!g_decorationNamesLoaded || g_decorationNamesLangCol != GetLanguageColumn()) LoadDecorationNames();
+    for (int i = 0; i < g_decorationNameCount; i++) {
+        if (g_decorationNames[i][0] && strcmp(g_decorationNames[i], locName) == 0) {
+            return g_decorationNamesEn[i][0] ? g_decorationNamesEn[i] : g_decorationNames[i];
+        }
+    }
+    for (int i = 0; i < g_decorationNameCount; i++) {
+        if (g_decorationNamesEn[i][0] && _stricmp(g_decorationNamesEn[i], locName) == 0) {
+            return g_decorationNamesEn[i];
+        }
+    }
+    return NULL;
+}
+
 // ============================================================
 // NPC Interaction Point Learning
 // Records the player's position when NPC dialog triggers.
@@ -267,7 +285,6 @@ static std::string FormatLocalizedNPCFromDecoration(
         const char* canonicalEn;
     };
     static const Mapping mappings[] = {
-        { "Player Spawn Location",          "Everett",   "",             "Everett" },
         { "Blacksmith",                     "Sabon",     NULL,           "Sabon, Blacksmith" },
         { "Enchanter",                      "Rhea",      NULL,           "Rhea, Enchanter" },
         { "Menagerie",                      "Nortah",    NULL,           "Nortah, Menagerie" },
@@ -374,9 +391,12 @@ struct POIEntry {
     double instanceId;
     int objectIndex;
     double x, y;
+    double minX, minY, maxX, maxY; // world tile-origin footprint for multi-tile solid POIs (1x2, 2x2)
     char name[128];          // localized UTF-8 display name spoken to user
     char canonicalName[96];  // canonical English name for npc_interact_points.txt matching
     POICategory category;
+    bool hasFixedStand;      // true for virtual interact spots with exact stand pos + face (e.g. Menagerie stalls)
+    int  fixedStandFace;     // obj_player.dir (0=south, 2=north, 4=east, 6=west), -1 if none
 };
 
 #define MAX_POIS 256
@@ -400,10 +420,11 @@ static int g_navListCount = 0;
 static int g_navSel = -1;         // index into g_navList (the browsed entry)
 static int g_navFilter = -1;      // -1 = All, else a POICategory
 
-// Wall-avoiding A* guidance toward the active beacon target.
-// Uses a lazy per-room walkability cache backed by GM's position_meeting(obj_Wall / obj_collision)
-// and solid obj_interact / obj_castledebris checks. Steers BOTH the 2D audio beacon and spoken
-// "Go <dir>" announcements around walls toward the next doorway/corner waypoint.
+// Obstacle-avoiding A* guidance toward the active beacon target.
+// Uses a per-query walkability cache backed by GM's place_free(x, y) on obj_player's CInstance*
+// (exact parity with obj_player_Step_0: blocks on ALL solid walls, NPCs, decorations, and
+// interactables) plus obj_Wall / obj_collision checks. Steers BOTH the 2D audio beacon and
+// spoken "Go <dir>" announcements cleanly around walls, NPCs, and castle/realm props.
 static bool g_guideActive = false;
 static char g_guideLastDir[16] = "";
 static int  g_guideLastTileX = -999;
@@ -418,16 +439,34 @@ static inline int WorldToTileCoord(double px) {
     return (int)floor((px + g_cellSize * 0.5) / g_cellSize);
 }
 
-static bool NavIsTileWalkable(CInstance* self, CInstance* other, int cx, int cy, double playerInstId) {
+static bool NavIsTileWalkable(CInstance* self, CInstance* other, int cx, int cy,
+                              double playerInstId, CInstance* playerInst) {
     if (cx < 0 || cx >= NAV_GRID_MAX || cy < 0 || cy >= NAV_GRID_MAX) return false;
     int idx = cy * NAV_GRID_MAX + cx;
     if (g_navTileCache[idx] != 0) return g_navTileCache[idx] == 1;
 
-    double px = cx * (double)g_cellSize + g_cellSize * 0.5;
-    double py = cy * (double)g_cellSize + g_cellSize * 0.5;
+    double tileX = cx * (double)g_cellSize;
+    double tileY = cy * (double)g_cellSize;
+    double px = tileX + g_cellSize * 0.5;
+    double py = tileY + g_cellSize * 0.5;
     bool blocked = false;
 
-    if (g_fn_position_meeting) {
+    // Primary check: GameMaker's own place_free(tileX, tileY) with obj_player as self.
+    // This is the exact check obj_player_Step_0 performs before moving and covers ALL solid
+    // instances in the room (walls, obj_collision, obj_decoration / castle NPCs & furniture,
+    // obj_interact, obj_debris, obj_castledebris, obj_npc*, shrines, chests, breakables, etc.)
+    // with their exact collision masks.
+    if (g_fn_place_free && playerInst) {
+        RValue args[2], res;
+        MakeRealRValue(&args[0], tileX);
+        MakeRealRValue(&args[1], tileY);
+        memset(&res, 0, sizeof(res));
+        g_fn_place_free(res, playerInst, other, 2, args);
+        if (RValueToDouble(res) < 0.5) blocked = true;
+    }
+
+    // Secondary wall/collision guard (covers any non-solid wall/collision tile or missing playerInst)
+    if (!blocked && g_fn_position_meeting) {
         if (g_objIdx_wall >= 0) {
             RValue args[3], res;
             MakeRealRValue(&args[0], px);
@@ -448,23 +487,18 @@ static bool NavIsTileWalkable(CInstance* self, CInstance* other, int cx, int cy,
         }
     }
 
-    if (!blocked && g_fn_instance_position) {
-        if (g_objIdx_interact >= 0) {
+    // Fallback when place_free / playerInst is unavailable: probe major solid object hierarchies
+    if (!blocked && (!g_fn_place_free || !playerInst) && g_fn_instance_position) {
+        const int solidParents[] = {
+            g_objIdx_interact, g_objIdx_castledebris, g_objIdx_decoration,
+            g_objIdx_debris, g_objIdx_npc
+        };
+        for (int p = 0; p < (int)(sizeof(solidParents) / sizeof(solidParents[0])) && !blocked; p++) {
+            if (solidParents[p] < 0) continue;
             RValue args[3], res;
             MakeRealRValue(&args[0], px);
             MakeRealRValue(&args[1], py);
-            MakeRealRValue(&args[2], (double)g_objIdx_interact);
-            memset(&res, 0, sizeof(res));
-            g_fn_instance_position(res, self, other, 3, args);
-            double id = RValueToDouble(res);
-            if (id > 100000.0 && ReadInstanceReal(self, other, id, "solid", 0) > 0.5)
-                blocked = true;
-        }
-        if (!blocked && g_objIdx_castledebris >= 0) {
-            RValue args[3], res;
-            MakeRealRValue(&args[0], px);
-            MakeRealRValue(&args[1], py);
-            MakeRealRValue(&args[2], (double)g_objIdx_castledebris);
+            MakeRealRValue(&args[2], (double)solidParents[p]);
             memset(&res, 0, sizeof(res));
             g_fn_instance_position(res, self, other, 3, args);
             double id = RValueToDouble(res);
@@ -479,42 +513,85 @@ static bool NavIsTileWalkable(CInstance* self, CInstance* other, int cx, int cy,
 
 static const char* ComputeDirection(double fromX, double fromY, double toX, double toY);
 
-// Compute wall-avoiding A* steering waypoint and recommended 8-way direction from the player
-// to (targetX, targetY). Falls back cleanly to straight-line if no path is found.
+// Compute obstacle-avoiding A* steering waypoint and recommended 8-way direction from the player
+// to a target footprint [boxMinX..boxMaxX] x [boxMinY..boxMaxY] (falling back to (targetX, targetY)
+// when boxMinX > boxMaxX). Clears the tile cache per call so wandering NPCs and newly broken/toggled
+// objects are always evaluated live, while sharing cached lookups across A* + LOS extraction.
+// Optionally reports whether continuing along prevDir from the player's current tile is blocked.
 static bool ComputeNavWaypoint(CInstance* self, CInstance* other,
                                double targetX, double targetY,
                                double& outSteerX, double& outSteerY,
-                               const char*& outDir) {
-    outSteerX = targetX;
-    outSteerY = targetY;
-    outDir = ComputeDirection(g_playerX, g_playerY, targetX, targetY);
+                               const char*& outDir,
+                               const char* prevDir = NULL,
+                               bool* outPrevDirBlocked = NULL,
+                               double boxMinX = 1.0, double boxMinY = 1.0,
+                               double boxMaxX = -1.0, double boxMaxY = -1.0) {
+    double bMinX = (boxMinX <= boxMaxX) ? boxMinX : targetX;
+    double bMinY = (boxMinY <= boxMaxY) ? boxMinY : targetY;
+    double bMaxX = (boxMinX <= boxMaxX) ? boxMaxX : targetX;
+    double bMaxY = (boxMinY <= boxMaxY) ? boxMaxY : targetY;
 
-    if (!g_playerPosValid || !g_fn_position_meeting || g_objIdx_wall < 0)
+    double nearX = targetX, nearY = targetY;
+    NavClampToBox(g_playerX, g_playerY, bMinX, bMinY, bMaxX, bMaxY, nearX, nearY);
+    outSteerX = nearX;
+    outSteerY = nearY;
+    outDir = ComputeDirection(g_playerX, g_playerY, nearX, nearY);
+    if (outPrevDirBlocked) *outPrevDirBlocked = false;
+
+    if (!g_playerPosValid)
+        return false;
+    if (!g_fn_place_free && (!g_fn_position_meeting || g_objIdx_wall < 0))
         return false;
 
-    int startX = WorldToTileCoord(g_playerX);
-    int startY = WorldToTileCoord(g_playerY);
-    int goalX  = WorldToTileCoord(targetX);
-    int goalY  = WorldToTileCoord(targetY);
+    int startX   = WorldToTileCoord(g_playerX);
+    int startY   = WorldToTileCoord(g_playerY);
+    int goalMinX = WorldToTileCoord(bMinX);
+    int goalMinY = WorldToTileCoord(bMinY);
+    int goalMaxX = WorldToTileCoord(bMaxX);
+    int goalMaxY = WorldToTileCoord(bMaxY);
 
     if (startX < 0 || startX >= NAV_GRID_MAX || startY < 0 || startY >= NAV_GRID_MAX ||
-        goalX  < 0 || goalX  >= NAV_GRID_MAX || goalY  < 0 || goalY  >= NAV_GRID_MAX)
+        goalMaxX < 0 || goalMinX >= NAV_GRID_MAX || goalMaxY < 0 || goalMinY >= NAV_GRID_MAX)
         return false;
+
+    // Refresh tile cache each path query so moving NPCs / cats / broken props are never stale
+    ClearNavTileCache();
 
     double playerInstId = (g_objIdx_player >= 0) ? GetInstanceId(self, other, g_objIdx_player) : -1;
+    CInstance* playerInst = NULL;
+    if (playerInstId > 100000.0) {
+        playerInst = ResolveInstancePtr(self, other, (int)playerInstId);
+    } else if (g_objIdx_player >= 0) {
+        playerInst = ResolveInstancePtr(self, other, g_objIdx_player);
+    }
+
     auto walkFn = [&](int cx, int cy) -> bool {
         if (cx == startX && cy == startY) return true;
-        return NavIsTileWalkable(self, other, cx, cy, playerInstId);
+        return NavIsTileWalkable(self, other, cx, cy, playerInstId, playerInst);
     };
 
-    std::vector<PathTile> path = FindPathAStar(startX, startY, goalX, goalY, NAV_GRID_MAX, NAV_GRID_MAX, walkFn);
-    if (path.size() < 2)
+    if (outPrevDirBlocked && prevDir && prevDir[0]) {
+        *outPrevDirBlocked = NavIsHeadingBlocked(startX, startY, prevDir, walkFn);
+    }
+
+    std::vector<PathTile> path = FindPathAStarBox(startX, startY, goalMinX, goalMinY, goalMaxX, goalMaxY,
+                                                  NAV_GRID_MAX, NAV_GRID_MAX, walkFn);
+    if (path.empty())
         return false;
+    if (path.size() == 1) {
+        // Already standing on a valid arrival/interaction tile — never steer into the solid object
+        outSteerX = g_playerX;
+        outSteerY = g_playerY;
+        outDir = "here";
+        return true;
+    }
 
     int wpIdx = ExtractNextWaypointIndex(path, walkFn);
     PathTile wp = path[wpIdx];
 
-    if (wpIdx == (int)path.size() - 1 && wp.x == goalX && wp.y == goalY) {
+    if (wpIdx == (int)path.size() - 1 &&
+        wp.x >= goalMinX && wp.x <= goalMaxX && wp.y >= goalMinY && wp.y <= goalMaxY &&
+        goalMinX == goalMaxX && goalMinY == goalMaxY) {
         outSteerX = targetX;
         outSteerY = targetY;
     } else {
@@ -708,20 +785,37 @@ static void AddPOI(CInstance* self, CInstance* other, double instId, int objIdx,
     std::string displayName;
     std::string canonicalName;
 
-    // If name is generic "NPC", try localized decoration CSV lookup via .did
-    // Then map to localized "CharacterName, Function" if this is a known castle NPC.
-    if (nameStr && strcmp(nameStr, "NPC") == 0) {
-        double did = ReadInstanceReal(self, other, instId, "did", 0);
-        if (did > 0) {
-            const char* decEn  = GetDecorationNameEn((int)did);
-            const char* decLoc = GetDecorationName((int)did);
-            if (decEn && decEn[0]) {
-                std::string npcLoc = FormatLocalizedNPCFromDecoration(decEn, decLoc, &canonicalName);
-                if (!npcLoc.empty()) {
-                    displayName = npcLoc;
-                } else {
-                    displayName = (decLoc && decLoc[0]) ? std::string(decLoc) : std::string(decEn);
-                    canonicalName = decEn;
+    int did = (int)ReadInstanceReal(self, other, instId, "did", 0);
+    if (did > 0) {
+        // Real Everett in the castle is obj_decoration did == 122 with param2 == 0
+        // (verified from scr_DecorationInteract at 0x145F59B69..0x145F59B86).
+        if (did == 122 && (int)ReadInstanceReal(self, other, instId, "param2", -1) == 0) {
+            displayName = TrNpcName("Everett");
+            canonicalName = "Everett";
+        } else {
+            // For player-customized NPC/creature decorations (did 122/1265), honor custom .name
+            // when the player renamed it from the generic default "NPC".
+            bool isCustomDeco = (did == 122 || did == 1265);
+            if (isCustomDeco && nameStr && nameStr[0] && strcmp(nameStr, "NPC") != 0) {
+                displayName = nameStr;
+                canonicalName = nameStr;
+            } else {
+                // Prefer the game's live scr_DecorationName(did) (immune to CSV row shifts like
+                // did=1100 Nether Shop or did=1266 Tome of Credits), falling back to CSV.
+                std::string liveLoc = B7ScriptText1(g_fn_scr_DecorationName, (double)did);
+                const char* decLoc = !liveLoc.empty() ? liveLoc.c_str() : GetDecorationName(did);
+                const char* decEn  = !liveLoc.empty()
+                    ? FindCanonicalDecorationNameByLocalized(liveLoc.c_str())
+                    : GetDecorationNameEn(did);
+                if (!decEn || !decEn[0]) decEn = decLoc;
+                if (decEn && decEn[0]) {
+                    std::string npcLoc = FormatLocalizedNPCFromDecoration(decEn, decLoc, &canonicalName);
+                    if (!npcLoc.empty()) {
+                        displayName = npcLoc;
+                    } else {
+                        displayName = (decLoc && decLoc[0]) ? std::string(decLoc) : std::string(decEn);
+                        canonicalName = decEn;
+                    }
                 }
             }
         }
@@ -749,7 +843,32 @@ static void AddPOI(CInstance* self, CInstance* other, double instId, int objIdx,
     poi.objectIndex = objIdx;
     poi.x = px;
     poi.y = py;
+    poi.minX = px;
+    poi.minY = py;
+    poi.maxX = px;
+    poi.maxY = py;
     poi.category = cat;
+    poi.hasFixedStand = false;
+    poi.fixedStandFace = -1;
+
+    // Read live GameMaker bbox to capture multi-tile solid footprints (1x2 Wardrobe/Mailbox/Shrine,
+    // 2x2 Tome of Credits/Teleportation Shrine/Summoning Brazier/Portals, etc.).
+    double bL = ReadInstanceReal(self, other, instId, "bbox_left", 0);
+    double bR = ReadInstanceReal(self, other, instId, "bbox_right", 0);
+    double bT = ReadInstanceReal(self, other, instId, "bbox_top", 0);
+    double bB = ReadInstanceReal(self, other, instId, "bbox_bottom", 0);
+    if (bR > bL && bB > bT && g_cellSize > 0) {
+        int tMinX = (int)floor((bL + 0.5) / g_cellSize);
+        int tMaxX = (int)floor((bR - 0.5) / g_cellSize);
+        int tMinY = (int)floor((bT + 0.5) / g_cellSize);
+        int tMaxY = (int)floor((bB - 0.5) / g_cellSize);
+        if (tMaxX >= tMinX && tMaxY >= tMinY && (tMaxX - tMinX) <= 4 && (tMaxY - tMinY) <= 4) {
+            poi.minX = tMinX * (double)g_cellSize;
+            poi.maxX = tMaxX * (double)g_cellSize;
+            poi.minY = tMinY * (double)g_cellSize;
+            poi.maxY = tMaxY * (double)g_cellSize;
+        }
+    }
 
     strncpy(poi.name, displayName.c_str(), sizeof(poi.name) - 1);
     poi.name[sizeof(poi.name) - 1] = '\0';
@@ -757,6 +876,47 @@ static void AddPOI(CInstance* self, CInstance* other, double instId, int objIdx,
     poi.canonicalName[sizeof(poi.canonicalName) - 1] = '\0';
 
     g_poiCount++;
+}
+
+// Add the 6 interactable party creatures resting inside the Menagerie decoration (did == 274).
+// Each creature occupies a fixed stall offset from (menX, menY) and is interacted with by
+// standing at (menX + standDx, menY + standDy) and facing north (dir = 2).
+static void AddMenagerieCreaturePOIs(int menObjIdx, double menX, double menY) {
+    for (int slot = 1; slot <= 6 && g_poiCount < MAX_POIS; slot++) {
+        double critInst = PartyCreatureInst(slot);
+        if (critInst <= 0) continue;
+
+        // Deduplicate by creature instanceId
+        bool dup = false;
+        for (int i = 0; i < g_poiCount; i++) {
+            if (g_pois[i].instanceId == critInst) { dup = true; break; }
+        }
+        if (dup) continue;
+
+        std::string cname = PartyCreatureName(slot);
+        if (cname.empty()) cname = "Creature " + std::to_string(slot);
+
+        const MenagerieStallOffset& stall = kMenagerieStalls[slot - 1];
+        POIEntry& poi = g_pois[g_poiCount];
+        poi.instanceId = critInst;
+        poi.objectIndex = menObjIdx;
+        poi.x = menX + stall.standDx;
+        poi.y = menY + stall.standDy;
+        poi.minX = poi.x;
+        poi.minY = poi.y;
+        poi.maxX = poi.x;
+        poi.maxY = poi.y;
+        poi.category = CAT_NPC;
+        poi.hasFixedStand = true;
+        poi.fixedStandFace = stall.faceDir;
+
+        strncpy(poi.name, cname.c_str(), sizeof(poi.name) - 1);
+        poi.name[sizeof(poi.name) - 1] = '\0';
+        strncpy(poi.canonicalName, cname.c_str(), sizeof(poi.canonicalName) - 1);
+        poi.canonicalName[sizeof(poi.canonicalName) - 1] = '\0';
+
+        g_poiCount++;
+    }
 }
 
 // ============================================================
@@ -796,6 +956,17 @@ static void ScanPOIs(CInstance* self, CInstance* other) {
             if (npcType.isDecoration) {
                 const char* decText = ReadInstanceString(self, other, instId, "text");
                 if (!decText || !decText[0]) continue;
+                int did = (int)ReadInstanceReal(self, other, instId, "did", 0);
+                // Skip Player Spawn Location (did == 87): Everett himself is did == 122, param2 == 16
+                if (did == 87) continue;
+                AddPOI(self, other, instId, npcType.objIndex, CAT_NPC, npcType.cleanName);
+                // Menagerie (did == 274): also expose the 6 interactable party creature stalls
+                if (did == 274) {
+                    double mx = ReadInstanceReal(self, other, instId, "x", 0);
+                    double my = ReadInstanceReal(self, other, instId, "y", 0);
+                    if (mx != 0 || my != 0) AddMenagerieCreaturePOIs(npcType.objIndex, mx, my);
+                }
+                continue;
             }
 
             AddPOI(self, other, instId, npcType.objIndex, CAT_NPC, npcType.cleanName);
@@ -1000,22 +1171,31 @@ static void BuildNavList() {
     }
 }
 
-// Begin guiding (wall-avoiding speech + 2D audio beacon) toward a world position.
-// Returns the initial recommended movement direction (may differ from straight-line when walls intervene).
-static const char* StartGuide(CInstance* self, CInstance* other, double targetX, double targetY, const char* name) {
+// Begin guiding (obstacle-avoiding speech + 2D audio beacon) toward a world position / footprint.
+// Returns the initial recommended movement direction (may differ from straight-line when obstacles intervene).
+static const char* StartGuide(CInstance* self, CInstance* other, double targetX, double targetY,
+                              const char* name,
+                              double boxMinX = 1.0, double boxMinY = 1.0,
+                              double boxMaxX = -1.0, double boxMaxY = -1.0) {
     SetBeaconTarget(targetX, targetY, name);  // audio beacon on
+    double bMinX = (boxMinX <= boxMaxX) ? boxMinX : targetX;
+    double bMinY = (boxMinY <= boxMaxY) ? boxMinY : targetY;
+    double bMaxX = (boxMinX <= boxMaxX) ? boxMaxX : targetX;
+    double bMaxY = (boxMinY <= boxMaxY) ? boxMaxY : targetY;
+    SetBeaconFootprint(bMinX, bMinY, bMaxX, bMaxY);
     g_guideActive = true;
     if (g_playerPosValid) {
         double steerX = targetX, steerY = targetY;
         const char* d0 = ComputeDirection(g_playerX, g_playerY, targetX, targetY);
-        bool usedPath = ComputeNavWaypoint(self, other, targetX, targetY, steerX, steerY, d0);
+        bool usedPath = ComputeNavWaypoint(self, other, targetX, targetY, steerX, steerY, d0,
+                                           NULL, NULL, bMinX, bMinY, bMaxX, bMaxY);
         SetBeaconSteerPoint(steerX, steerY);
         strncpy(g_guideLastDir, d0, sizeof(g_guideLastDir) - 1);
         g_guideLastDir[sizeof(g_guideLastDir) - 1] = '\0';
         g_guideLastTileX = WorldToTileCoord(g_playerX);
         g_guideLastTileY = WorldToTileCoord(g_playerY);
-        DebugLog("Guide start -> %s target=(%.0f,%.0f) steer=(%.0f,%.0f) dir=%s astar=%d",
-            name ? name : "", targetX, targetY, steerX, steerY, d0, usedPath ? 1 : 0);
+        DebugLog("Guide start -> %s target=(%.0f,%.0f) box=(%.0f,%.0f)-(%.0f,%.0f) steer=(%.0f,%.0f) dir=%s astar=%d",
+            name ? name : "", targetX, targetY, bMinX, bMinY, bMaxX, bMaxY, steerX, steerY, d0, usedPath ? 1 : 0);
         return g_guideLastDir;
     } else {
         g_guideLastDir[0] = '\0';
@@ -1042,8 +1222,12 @@ static void StopGuide() {
 // the recommended movement direction changes. Arrival is announced by UpdateBeacon.
 static void UpdateGuide(CInstance* self, CInstance* other) {
     if (!g_guideActive || !g_playerPosValid) return;
-    double distTiles = sqrt((g_beaconTargetX - g_playerX) * (g_beaconTargetX - g_playerX) +
-                            (g_beaconTargetY - g_playerY) * (g_beaconTargetY - g_playerY)) / g_cellSize;
+    double nearX = g_beaconTargetX, nearY = g_beaconTargetY;
+    if (!g_beaconStandPoint) {
+        NavClampToBox(g_playerX, g_playerY, g_beaconMinX, g_beaconMinY, g_beaconMaxX, g_beaconMaxY, nearX, nearY);
+    }
+    double distTiles = sqrt((nearX - g_playerX) * (nearX - g_playerX) +
+                            (nearY - g_playerY) * (nearY - g_playerY)) / g_cellSize;
     if (distTiles <= (g_beaconStandPoint ? 0.5 : 1.15)) { g_guideActive = false; return; }  // beacon owns arrival
 
     int curTX = WorldToTileCoord(g_playerX);
@@ -1052,17 +1236,24 @@ static void UpdateGuide(CInstance* self, CInstance* other) {
     g_guideLastTileX = curTX;
     g_guideLastTileY = curTY;
 
-    double steerX = g_beaconTargetX, steerY = g_beaconTargetY;
-    const char* dir = ComputeDirection(g_playerX, g_playerY, g_beaconTargetX, g_beaconTargetY);
-    ComputeNavWaypoint(self, other, g_beaconTargetX, g_beaconTargetY, steerX, steerY, dir);
+    double steerX = nearX, steerY = nearY;
+    const char* dir = ComputeDirection(g_playerX, g_playerY, nearX, nearY);
+    bool prevHeadingBlocked = false;
+    double bMinX = g_beaconStandPoint ? g_beaconTargetX : g_beaconMinX;
+    double bMinY = g_beaconStandPoint ? g_beaconTargetY : g_beaconMinY;
+    double bMaxX = g_beaconStandPoint ? g_beaconTargetX : g_beaconMaxX;
+    double bMaxY = g_beaconStandPoint ? g_beaconTargetY : g_beaconMaxY;
+    ComputeNavWaypoint(self, other, g_beaconTargetX, g_beaconTargetY, steerX, steerY, dir,
+                       g_guideLastDir, &prevHeadingBlocked, bMinX, bMinY, bMaxX, bMaxY);
     SetBeaconSteerPoint(steerX, steerY);
 
     if (dir && dir[0] && strcmp(dir, "here") != 0 && strcmp(dir, g_guideLastDir) != 0) {
-        // Suppress diagonal boundary flip-flops (e.g. west <-> northwest every tile):
+        // Suppress open-space diagonal boundary flip-flops (e.g. west <-> northwest every tile):
         // 45-degree adjacent shifts (stepDist == 1) must persist for 2 consecutive tiles AND respect
-        // a 60-frame (~1s) cooldown, while sharp turns (>= 90 deg around walls) speak immediately.
+        // a 60-frame (~1s) cooldown, EXCEPT when an obstacle/NPC/wall directly blocks the previous
+        // heading ahead of the player (or sharp >= 90 deg turns), which speak immediately.
         int stepDist = CompassDirStepDistance(g_guideLastDir, dir);
-        if (stepDist == 1) {
+        if (stepDist == 1 && !prevHeadingBlocked) {
             if (strcmp(dir, g_guidePendingDir) != 0 || (g_frameCount - g_guideLastSpeakFrame) < 60) {
                 strncpy(g_guidePendingDir, dir, sizeof(g_guidePendingDir) - 1);
                 g_guidePendingDir[sizeof(g_guidePendingDir) - 1] = '\0';
@@ -1113,7 +1304,7 @@ static void LearnInteractPointNear(const char* npcName, double px, double py, in
     };
     for (int i = 0; i < g_poiCount; i++) {
         const POIEntry& p = g_pois[i];
-        if (p.category != CAT_NPC) continue;
+        if (p.category != CAT_NPC || p.hasFixedStand) continue;
         if (!matchesName(p.canonicalName) && !matchesName(p.name)) continue;
         double d = sqrt((px - p.x) * (px - p.x) + (py - p.y) * (py - p.y)) / g_cellSize;
         if (d <= NPC_STAND_MAX_TILES) { LearnInteractPoint(npcName, px, py, face); return; }
@@ -1130,8 +1321,18 @@ static const char* TargetPOI(CInstance* self, CInstance* other, int poiIdx) {
     POIEntry& poi = g_pois[poiIdx];
     double targetX = poi.x, targetY = poi.y;
     int face = -1;
-    bool stand = ResolveNPCStandPoint(poi, targetX, targetY, &face);
-    const char* d = StartGuide(self, other, targetX, targetY, poi.name);
+    bool stand = false;
+    if (poi.hasFixedStand) {
+        stand = true;
+        face = poi.fixedStandFace;
+    } else {
+        stand = ResolveNPCStandPoint(poi, targetX, targetY, &face);
+    }
+    double bMinX = stand ? targetX : poi.minX;
+    double bMinY = stand ? targetY : poi.minY;
+    double bMaxX = stand ? targetX : poi.maxX;
+    double bMaxY = stand ? targetY : poi.maxY;
+    const char* d = StartGuide(self, other, targetX, targetY, poi.name, bMinX, bMinY, bMaxX, bMaxY);
     if (stand) {
         g_beaconStandPoint = true;
         g_beaconStandFace  = face;
@@ -1169,7 +1370,10 @@ static void CyclePOI(CInstance* self, CInstance* other, int direction) {
     POIEntry& poi = g_pois[poiIdx];
 
     double tx = poi.x, ty = poi.y;
-    ResolveNPCStandPoint(poi, tx, ty, NULL);
+    bool hasStand = poi.hasFixedStand || ResolveNPCStandPoint(poi, tx, ty, NULL);
+    if (!hasStand) {
+        NavClampToBox(g_playerX, g_playerY, poi.minX, poi.minY, poi.maxX, poi.maxY, tx, ty);
+    }
     const char* dir = ComputeDirection(g_playerX, g_playerY, tx, ty);
     int distTiles = ComputeDistanceTiles(g_playerX, g_playerY, tx, ty);
     const char* pathDir = TargetPOI(self, other, poiIdx);
@@ -1232,17 +1436,8 @@ static void AnnouncePOIInfo(CInstance* self, CInstance* other) {
             double instId = GetInstanceId(self, other, g_objIdx_player);
             if (instId > 0) {
                 double dir = ReadInstanceReal(self, other, instId, "dir", -1);
-                const char* facingStr = "unknown";
-                // GM direction: 0=right(east), 90=up(north), 180=left(west), 270=down(south)
-                int dirInt = (int)dir;
-                if (dirInt == 0 || dirInt == 360) facingStr = "east";
-                else if (dirInt == 90)  facingStr = "north";
-                else if (dirInt == 180) facingStr = "west";
-                else if (dirInt == 270) facingStr = "south";
-                else if (dirInt > 0 && dirInt < 90)    facingStr = "northeast";
-                else if (dirInt > 90 && dirInt < 180)   facingStr = "northwest";
-                else if (dirInt > 180 && dirInt < 270)  facingStr = "southwest";
-                else if (dirInt > 270 && dirInt < 360)  facingStr = "southeast";
+                const char* decoded = DecodePlayerDir((int)dir);
+                const char* facingStr = decoded ? decoded : "unknown";
 
                 std::string faceMsg = TrFmt(MSTR_POI_NO_ACTIVE_POS,
                     TrDir(facingStr),
@@ -1259,24 +1454,22 @@ static void AnnouncePOIInfo(CInstance* self, CInstance* other) {
     }
 
     POIEntry& poi = g_pois[g_activePOI];
-    const char* dir = ComputeDirection(g_playerX, g_playerY, poi.x, poi.y);
-    int distTiles = ComputeDistanceTiles(g_playerX, g_playerY, poi.x, poi.y);
+    double refX = poi.x, refY = poi.y;
+    if (!poi.hasFixedStand && !g_beaconStandPoint) {
+        NavClampToBox(g_playerX, g_playerY, poi.minX, poi.minY, poi.maxX, poi.maxY, refX, refY);
+    } else if (g_beaconActive && g_beaconStandPoint) {
+        refX = g_beaconTargetX;
+        refY = g_beaconTargetY;
+    }
+    const char* dir = ComputeDirection(g_playerX, g_playerY, refX, refY);
+    int distTiles = ComputeDistanceTiles(g_playerX, g_playerY, refX, refY);
 
     // Also read player facing direction
     std::string facingPrefix;
     double instId = GetInstanceId(self, other, g_objIdx_player);
     if (instId > 0) {
         double pdir = ReadInstanceReal(self, other, instId, "dir", -1);
-        int pdirInt = (int)pdir;
-        const char* fdir = NULL;
-        if (pdirInt == 0 || pdirInt == 360) fdir = "east";
-        else if (pdirInt == 90)  fdir = "north";
-        else if (pdirInt == 180) fdir = "west";
-        else if (pdirInt == 270) fdir = "south";
-        else if (pdirInt > 0 && pdirInt < 90)    fdir = "northeast";
-        else if (pdirInt > 90 && pdirInt < 180)   fdir = "northwest";
-        else if (pdirInt > 180 && pdirInt < 270)  fdir = "southwest";
-        else if (pdirInt > 270 && pdirInt < 360)  fdir = "southeast";
+        const char* fdir = DecodePlayerDir((int)pdir);
         if (fdir) facingPrefix = TrFmt(MSTR_POI_FACING_PREFIX, TrDir(fdir));
     }
 
@@ -1284,10 +1477,15 @@ static void AnnouncePOIInfo(CInstance* self, CInstance* other) {
     if (distTiles <= 1) {
         infoMsg = TrFmt(MSTR_POI_ADJACENT, poi.name, TrDir(dir), facingPrefix);
     } else {
-        double sx = poi.x, sy = poi.y;
+        double sx = refX, sy = refY;
         const char* pdir = dir;
-        ComputeNavWaypoint(self, other, g_beaconActive ? g_beaconTargetX : poi.x,
-                           g_beaconActive ? g_beaconTargetY : poi.y, sx, sy, pdir);
+        double bMinX = (g_beaconActive && !g_beaconStandPoint) ? g_beaconMinX : refX;
+        double bMinY = (g_beaconActive && !g_beaconStandPoint) ? g_beaconMinY : refY;
+        double bMaxX = (g_beaconActive && !g_beaconStandPoint) ? g_beaconMaxX : refX;
+        double bMaxY = (g_beaconActive && !g_beaconStandPoint) ? g_beaconMaxY : refY;
+        ComputeNavWaypoint(self, other, g_beaconActive ? g_beaconTargetX : refX,
+                           g_beaconActive ? g_beaconTargetY : refY, sx, sy, pdir,
+                           NULL, NULL, bMinX, bMinY, bMaxX, bMaxY);
         if (g_beaconActive) SetBeaconSteerPoint(sx, sy);
         const char* tileWord = TrPlural(distTiles, MSTR_POI_TILE_ONE, MSTR_POI_TILE_MANY);
         if (pdir && pdir[0] && strcmp(pdir, "here") != 0 && strcmp(pdir, dir) != 0) {

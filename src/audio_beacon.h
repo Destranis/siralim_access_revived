@@ -22,6 +22,11 @@ static volatile bool g_beaconRunning = false;
 static volatile double g_beaconTargetX = 0.0;
 static volatile double g_beaconTargetY = 0.0;
 
+// Target tile-origin footprint bounds [minX..maxX] x [minY..maxY] for multi-tile solid POIs
+// (e.g., 2x2 Tome of Credits, 1x2 Wardrobe/Mailbox/Shrine). Equals (targetX, targetY) for 1x1 targets.
+static double g_beaconMinX = 0.0, g_beaconMinY = 0.0;
+static double g_beaconMaxX = 0.0, g_beaconMaxY = 0.0;
+
 // Steering waypoint for beacon (A* corner waypoint around walls — owns stereo pan & N/S pitch;
 // equals target when line-of-sight is clear)
 static volatile double g_beaconSteerX = 0.0;
@@ -32,7 +37,7 @@ static char g_beaconTargetName[128] = "";
 // True when the target is a LEARNED standing spot (where the player stood when the NPC's dialog
 // opened) rather than the NPC itself: arrival then means "on the spot", not "adjacent".
 static bool g_beaconStandPoint = false;
-static int  g_beaconStandFace  = -1;      // facing (degrees, 0=east 90=north) recorded there, -1 unknown
+static int  g_beaconStandFace  = -1;      // obj_player.dir recorded there (0=south, 2=north, 4=east, 6=west), -1 unknown
 static double g_beaconNpcX = 0.0, g_beaconNpcY = 0.0;  // the NPC itself (fallback facing hint)
 
 // ============================================================
@@ -189,9 +194,13 @@ static void ComputeBeaconParams(double dx, double dy, double distTiles,
 }
 
 static void UpdateBeacon(double playerX, double playerY, double targetX, double targetY) {
-    // Arrival & distance tempo always use the REAL final target
-    double dx = targetX - playerX;
-    double dy = targetY - playerY;
+    // Arrival & distance tempo use the closest tile of the target's footprint (handles 1x2 / 2x2 solid POIs)
+    double nearX = targetX, nearY = targetY;
+    if (!g_beaconStandPoint) {
+        NavClampToBox(playerX, playerY, g_beaconMinX, g_beaconMinY, g_beaconMaxX, g_beaconMaxY, nearX, nearY);
+    }
+    double dx = nearX - playerX;
+    double dy = nearY - playerY;
     double dist = sqrt(dx * dx + dy * dy);
     double distTiles = dist / g_cellSize;
 
@@ -215,13 +224,8 @@ static void UpdateBeacon(double playerX, double playerY, double targetX, double 
     // A learned standing spot is walkable, so require actually reaching it (half a tile).
     if (g_beaconStandPoint && distTiles <= 0.5) {
         g_beaconActive = false;
-        const char* face = NULL;
-        int f = g_beaconStandFace;
-        if (f >= 0) {
-            f = ((f % 360) + 360) % 360;
-            face = (f >= 45 && f < 135) ? "north" : (f >= 135 && f < 225) ? "west"
-                 : (f >= 225 && f < 315) ? "south" : "east";
-        } else {
+        const char* face = DecodePlayerDir(g_beaconStandFace);
+        if (!face) {
             double ndx = g_beaconNpcX - playerX, ndy = g_beaconNpcY - playerY;
             if (fabs(ndx) > 1.0 || fabs(ndy) > 1.0)
                 face = (fabs(ndy) > fabs(ndx)) ? ((ndy < 0) ? "north" : "south") : ((ndx < 0) ? "west" : "east");
@@ -235,7 +239,7 @@ static void UpdateBeacon(double playerX, double playerY, double targetX, double 
     if (!g_beaconStandPoint && distTiles <= 1.15) {
         g_beaconActive = false;
         // Announce arrival with POI name and direction to target
-        const char* dirToTarget = "here";
+        const char* dirToTarget = NULL;
         if (fabs(dx) > 1.0 || fabs(dy) > 1.0) {
             // Simple 4-direction for interaction hint (which way to face)
             if (fabs(dy) > fabs(dx))
@@ -245,11 +249,15 @@ static void UpdateBeacon(double playerX, double playerY, double targetX, double 
         }
         std::string arrivalMsg;
         if (g_beaconTargetName[0]) {
-            arrivalMsg = TrFmt(MSTR_POI_ARRIVED_FACE, g_beaconTargetName, TrDir(dirToTarget));
-        } else {
+            arrivalMsg = dirToTarget
+                ? TrFmt(MSTR_POI_ARRIVED_FACE, g_beaconTargetName, TrDir(dirToTarget))
+                : TrFmt(MSTR_POI_ARRIVED_STAND_HERE, g_beaconTargetName);
+        } else if (dirToTarget) {
             arrivalMsg = TrFmt(MSTR_POI_ARRIVED_ONLY_FACE, TrDir(dirToTarget));
         }
-        SpeakText(arrivalMsg.c_str(), false);
+        if (!arrivalMsg.empty()) {
+            SpeakText(arrivalMsg.c_str(), false);
+        }
     }
 }
 
@@ -258,9 +266,20 @@ static void SetBeaconSteerPoint(double steerX, double steerY) {
     g_beaconSteerY = steerY;
 }
 
+static void SetBeaconFootprint(double minX, double minY, double maxX, double maxY) {
+    g_beaconMinX = minX;
+    g_beaconMinY = minY;
+    g_beaconMaxX = maxX;
+    g_beaconMaxY = maxY;
+}
+
 static void SetBeaconTarget(double targetX, double targetY, const char* name = NULL) {
     g_beaconTargetX = targetX;
     g_beaconTargetY = targetY;
+    g_beaconMinX = targetX;
+    g_beaconMinY = targetY;
+    g_beaconMaxX = targetX;
+    g_beaconMaxY = targetY;
     g_beaconSteerX  = targetX;
     g_beaconSteerY  = targetY;
     if (name) {

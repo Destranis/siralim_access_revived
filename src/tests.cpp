@@ -2540,6 +2540,152 @@ TEST(astar_unreachable_returns_empty) {
     ASSERT(path.empty());
 }
 
+TEST(astar_detours_around_npcs_and_interactables) {
+    // Castle-like layout: player at (12, 8) heading to solid NPC Nortah at (2, 3),
+    // with solid NPCs/decorations/interactables directly across the straight line.
+    auto walk = [](int x, int y) {
+        if (x == 2 && y == 3) return false;                     // Nortah (solid NPC target)
+        if (x >= 6 && x <= 8 && y >= 5 && y <= 6) return false; // 3x2 castle table/decoration
+        if (x == 5 && y == 4) return false;                     // solid NPC in the corridor
+        if (x == 4 && y == 4) return false;                     // solid interactable next to NPC
+        return true;
+    };
+    auto path = FindPathAStar(12, 8, 2, 3, 16, 12, walk);
+    ASSERT(path.size() >= 2);
+    for (auto& t : path) {
+        ASSERT(walk(t.x, t.y));
+    }
+    int dist = abs(path.back().x - 2) + abs(path.back().y - 3);
+    ASSERT_INT_EQ(dist, 1); // arrives directly adjacent to Nortah
+    // Supercover LOS to the extracted waypoint must be completely obstacle-free
+    int wp = ExtractNextWaypointIndex(path, walk);
+    ASSERT(wp >= 1);
+    ASSERT(NavHasLineOfSight(path[0].x, path[0].y, path[wp].x, path[wp].y, walk));
+}
+
+TEST(astar_multitile_solid_target_stops_at_perimeter) {
+    // 3x3 solid castle station centered at (8, 8) covering [7..9] x [7..9]:
+    // all 8 immediate neighbors of (8, 8) are solid, so A* must route to the walkable perimeter.
+    auto walk = [](int x, int y) {
+        if (x >= 7 && x <= 9 && y >= 7 && y <= 9) return false;
+        return true;
+    };
+    auto path = FindPathAStar(2, 8, 8, 8, 16, 16, walk);
+    ASSERT(path.size() >= 2);
+    for (auto& t : path) {
+        ASSERT(walk(t.x, t.y));
+    }
+    // Nearest walkable perimeter tile from the west is (6, 8)
+    ASSERT_INT_EQ(path.back().x, 6);
+    ASSERT_INT_EQ(path.back().y, 8);
+}
+
+TEST(astar_narrow_corridor_between_npcs) {
+    // Two solid NPCs at (5, 4) and (5, 6) leave a 1-tile gap at (5, 5); walls block above/below.
+    auto walk = [](int x, int y) {
+        if (x == 5 && y != 5) return false;
+        return true;
+    };
+    auto path = FindPathAStar(2, 3, 8, 3, 12, 10, walk);
+    ASSERT(path.size() >= 7);
+    bool passedGap = false;
+    for (size_t i = 0; i < path.size(); i++) {
+        ASSERT(walk(path[i].x, path[i].y));
+        if (path[i].x == 5 && path[i].y == 5) {
+            passedGap = true;
+            // Must enter and exit the 1-tile gap cardinally (no corner-cutting past NPCs)
+            if (i > 0) ASSERT_INT_EQ(abs(path[i].x - path[i-1].x) + abs(path[i].y - path[i-1].y), 1);
+            if (i + 1 < path.size()) ASSERT_INT_EQ(abs(path[i+1].x - path[i].x) + abs(path[i+1].y - path[i].y), 1);
+        }
+    }
+    ASSERT(passedGap);
+}
+
+TEST(nav_heading_blocked_detection) {
+    // Solid NPC directly east at (6, 5)
+    auto walk = [](int x, int y) {
+        return !(x == 6 && y == 5);
+    };
+    ASSERT(NavIsHeadingBlocked(5, 5, "east", walk));
+    ASSERT(NavIsHeadingBlocked(5, 5, "northeast", walk)); // east corner blocked
+    ASSERT(NavIsHeadingBlocked(5, 5, "southeast", walk)); // east corner blocked
+    ASSERT(!NavIsHeadingBlocked(5, 5, "north", walk));
+    ASSERT(!NavIsHeadingBlocked(5, 5, "northwest", walk));
+    ASSERT(!NavIsHeadingBlocked(5, 5, "west", walk));
+    ASSERT(!NavIsHeadingBlocked(5, 5, "here", walk));
+}
+
+TEST(player_dir_enum_decoding) {
+    // Verified from scr_LoadPlayerSpriteDown/Up/Right/Left: 0=south, 2=north, 4=east, 6=west
+    ASSERT_STR_EQ(DecodePlayerDir(0), "south");
+    ASSERT_STR_EQ(DecodePlayerDir(2), "north");
+    ASSERT_STR_EQ(DecodePlayerDir(4), "east");
+    ASSERT_STR_EQ(DecodePlayerDir(6), "west");
+    // Legacy degree fallback
+    ASSERT_STR_EQ(DecodePlayerDir(90), "north");
+    ASSERT_STR_EQ(DecodePlayerDir(180), "west");
+    ASSERT_STR_EQ(DecodePlayerDir(270), "south");
+    ASSERT_STR_EQ(DecodePlayerDir(360), "east");
+    // Unknown/invalid returns NULL
+    ASSERT(DecodePlayerDir(-1) == NULL);
+    ASSERT(DecodePlayerDir(480) == NULL);
+}
+
+TEST(menagerie_stall_offsets_integrity) {
+    // All 6 stalls verified from scr_PlayerIsFacingMe (did == 274), all face north (dir == 2)
+    ASSERT_INT_EQ(kMenagerieStalls[0].standDx, 32);
+    ASSERT_INT_EQ(kMenagerieStalls[0].standDy, 128);
+    ASSERT_INT_EQ(kMenagerieStalls[1].standDx, 64);
+    ASSERT_INT_EQ(kMenagerieStalls[1].standDy, 96);
+    ASSERT_INT_EQ(kMenagerieStalls[2].standDx, 96);
+    ASSERT_INT_EQ(kMenagerieStalls[2].standDy, 96);
+    ASSERT_INT_EQ(kMenagerieStalls[3].standDx, 128);
+    ASSERT_INT_EQ(kMenagerieStalls[3].standDy, 96);
+    ASSERT_INT_EQ(kMenagerieStalls[4].standDx, 160);
+    ASSERT_INT_EQ(kMenagerieStalls[4].standDy, 96);
+    ASSERT_INT_EQ(kMenagerieStalls[5].standDx, 192);
+    ASSERT_INT_EQ(kMenagerieStalls[5].standDy, 128);
+    for (int i = 0; i < 6; i++) {
+        ASSERT_STR_EQ(DecodePlayerDir(kMenagerieStalls[i].faceDir), "north");
+    }
+}
+
+TEST(astar_box_2x2_tome_of_credits_routes_cardinal_edge) {
+    // 2x2 solid Tome of Credits at tiles [6..7] x [2..3], backed by a north wall at y=1.
+    // Player approaches from south-west at (3, 7). Must stop cardinally adjacent to the 2x2 box
+    // (NOT diagonal and NOT inside the box).
+    auto walk = [](int x, int y) {
+        if (y <= 1) return false;
+        if (x >= 6 && x <= 7 && y >= 2 && y <= 3) return false;
+        return true;
+    };
+    auto path = FindPathAStarBox(3, 7, 6, 2, 7, 3, 12, 10, walk);
+    ASSERT(path.size() >= 2);
+    for (auto& t : path) ASSERT(walk(t.x, t.y));
+    int bdx = (path.back().x < 6) ? (6 - path.back().x) : (path.back().x > 7 ? (path.back().x - 7) : 0);
+    int bdy = (path.back().y < 2) ? (2 - path.back().y) : (path.back().y > 3 ? (path.back().y - 3) : 0);
+    ASSERT_INT_EQ(bdx + bdy, 1); // strictly cardinally adjacent to the 2x2 box
+
+    // Starting already on a cardinal edge (e.g., (5, 3) west of bottom-left tile (6, 3)) returns size 1
+    auto arrived = FindPathAStarBox(5, 3, 6, 2, 7, 3, 12, 10, walk);
+    ASSERT_INT_EQ((int)arrived.size(), 1);
+    ASSERT_INT_EQ(arrived[0].x, 5);
+    ASSERT_INT_EQ(arrived[0].y, 3);
+}
+
+TEST(nav_clamp_to_box_multitile_wardrobe) {
+    // 1x2 Wardrobe occupying world tile origins (2304, 1120) .. (2304, 1152)
+    double nx = 0, ny = 0;
+    // Standing directly south at (2304, 1184): closest point is (2304, 1152), 1 tile north
+    NavClampToBox(2304.0, 1184.0, 2304.0, 1120.0, 2304.0, 1152.0, nx, ny);
+    ASSERT_INT_EQ((int)nx, 2304);
+    ASSERT_INT_EQ((int)ny, 1152);
+    // Standing directly east of lower tile at (2336, 1152): closest point is (2304, 1152), 1 tile west
+    NavClampToBox(2336.0, 1152.0, 2304.0, 1120.0, 2304.0, 1152.0, nx, ny);
+    ASSERT_INT_EQ((int)nx, 2304);
+    ASSERT_INT_EQ((int)ny, 1152);
+}
+
 // ============================================================
 // Tutorial Lookup & Formatting Tests (tutorial_data.h)
 // ============================================================
@@ -3895,6 +4041,14 @@ int main() {
     RUN_TEST(astar_solid_target_stops_adjacent);
     RUN_TEST(astar_no_diagonal_corner_cutting);
     RUN_TEST(astar_unreachable_returns_empty);
+    RUN_TEST(astar_detours_around_npcs_and_interactables);
+    RUN_TEST(astar_multitile_solid_target_stops_at_perimeter);
+    RUN_TEST(astar_narrow_corridor_between_npcs);
+    RUN_TEST(nav_heading_blocked_detection);
+    RUN_TEST(player_dir_enum_decoding);
+    RUN_TEST(menagerie_stall_offsets_integrity);
+    RUN_TEST(astar_box_2x2_tome_of_credits_routes_cardinal_edge);
+    RUN_TEST(nav_clamp_to_box_multitile_wardrobe);
 
     printf("\n[Tutorials]\n");
     RUN_TEST(tutorial_lookup_known_tids);

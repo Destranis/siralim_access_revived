@@ -13,15 +13,19 @@ Press F1 in-game to hear all mod keys. The README installed next to the mod has 
 
 ## What's new
 
-- Full 15-language mod localization: all mod messages, startup/loading announcements, F1 help,
-  hotkey feedback, text input echo, menu prompts/hints, and navigation boilerplate ("N of M",
-  page indicators, expanded/collapsed) now speak in your currently selected game language and
-  update live when switching languages in-game.
-- Castle NPCs, decorations, and realm objects: NPC names (all 20 castle and story NPCs), castle
-  decorations, all realm objects and dynamic portals, POI categories, compass directions,
-  wall-avoiding path guidance, and audio beacon arrival messages now speak in the active game
-  language.
-- Menus, tokens, and battle text: fixed non-English panel detection on the main pause menu
-  (Creatures, Character, Achievements, Currency), localized specialization names, inline icon
-  words, `{TOKEN}` placeholders, floating battle damage/heal text, language picker names, and
-  single-battle realm boost detection across all 15 languages.
+- Obstacle-avoiding navigation: pathfinding now routes cleanly around NPCs, castle decorations,
+  furniture, and solid interactables (not just walls) using live collision checks, refreshes
+  obstacles as you move so wandering NPCs and broken objects stay accurate, and announces
+  detour turns immediately when an obstacle blocks your path.
+- Multi-tile interactables: navigation now targets the full collision footprint of multi-tile
+  objects (such as the Tome of Credits, Wardrobe, Mailbox, Summoning Brazier, Teleportation
+  Shrine, and Realm Shrines), stopping cleanly on an interactable edge instead of pulling you
+  into the solid object.
+- Accurate arrival facing and `\` readout: fixed player facing detection so arrival prompts
+  ("Face north/south/east/west and interact") and the `\` status readout always announce the
+  true direction, and removed awkward "Face here" announcements when already on the target.
+- Castle navigation polish and Menagerie creatures: deduplicated Everett (removing the stray
+  "Customizable NPC" duplicate), switched castle decoration names to the game's live lookup
+  (fixing "Tome of Credits" and other castle stations across all 15 languages), and added your
+  party creatures resting in the Menagerie to navigation so you can walk straight to them and
+  interact.
