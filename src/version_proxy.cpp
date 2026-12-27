@@ -2020,6 +2020,8 @@ static int g_objIdx_battlespellbook = -1;       // obj_battlespellbook (battle c
 static int g_objIdx_libraryparent = -1;         // obj_libraryparent (shares instId with obj_library_beastiary)
 static int g_objIdx_codex = -1;                 // obj_codex (codex reference lists: itemselected + chaps/chaptext + itemsonpage)
 static int g_objIdx_blessinglist = -1;          // obj_blessinglist (Blessings of the Gods: itemselected + items + itemsonpage)
+static int g_objIdx_artifact = -1;              // obj_artifact (artifact item instances)
+static int g_objIdx_artifactview = -1;          // obj_artifactview (View Artifact detail popup)
 static int g_objIdx_artifactbox = -1;           // obj_artifactbox (artifact/gem detail & reward popup)
 static int g_objIdx_bsforge = -1;               // obj_bsforge (blacksmith forge: menuText types + .rstr)
 static int g_objIdx_bsupgrade = -1;             // obj_bsupgrade (blacksmith upgrade/socket/unsocket: stages 0/1/2)
@@ -4423,6 +4425,9 @@ static std::string PartyCreatureName(int slot) {
 
 static std::string ReadCreaturePersonalityText(double critInst);
 
+// Forward declaration for live artifact stat readout used in Creature View, Item Menu, and Blacksmith.
+static std::string ReadArtifactStatsText(double artInst);
+
 // Live right-hand panel readout for obj_menu's Creatures submenu (slots 1..8).
 // In Siralim Ultimate, Creature Sheet, Traits, Artifact, Relic, Spell Gems, and Macro are drawn
 // directly in obj_menu_Draw_64 for global.crits[global.critselected].
@@ -4562,10 +4567,14 @@ static std::string MenuCreaturePanelText(double instId, int slotIndex, const std
         int pidArt = (int)ReadInstanceReal(g_savedSelf, g_savedOther, artInst, "trait", -1);
         std::string out = label + ". " + (!aname.empty() ? aname : std::string(Tr(MSTR_WORD_ARTIFACT)));
         if (atier >= 1) out += ", " + std::string(Tr(MSTR_TIER_WORD)) + " " + std::to_string(atier);
+        std::string stats = ReadArtifactStatsText(artInst);
+        if (!stats.empty()) out += ". " + stats;
         std::string tn, td;
         if (pidArt > 0 && ReadPassiveById(pidArt, tn, td) && !tn.empty()) {
-            out += ". " + std::string(Tr(MSTR_WORD_TRAIT)) + ": " + tn;
-            if (!td.empty()) out += ": " + td;
+            if (out.find(tn) == std::string::npos) {
+                out += ". " + std::string(Tr(MSTR_WORD_TRAIT)) + ": " + tn;
+            }
+            if (!td.empty() && out.find(td) == std::string::npos) out += ": " + td;
         }
         if (!out.empty() && out.back() != '.') out += ".";
         return out;
@@ -4623,13 +4632,13 @@ static std::string MenuCreaturePanelText(double instId, int slotIndex, const std
 // Helper: safely invoke a 1-arg compiled YYC item/condition helper on the main thread,
 // mirroring obj_artifactbox_Draw_64's PushContextStack / call / PopContextStack.
 // Guards against YYGMLException so a script throw never leaks the context stack or silences a screen.
-static std::string CallInvItemScript(YYGML_ScriptFn fn, const RValue& itemElem) {
+static std::string CallInvItemScriptImpl(YYGML_ScriptFn fn, const RValue& itemElem, bool cleanForSpeech) {
     if (!fn || !g_fn_push_ctx || !g_fn_pop_ctx || !g_savedSelf || !g_savedOther)
         return std::string();
     int ek = itemElem.kind & 0x1F;
     if (ek == KIND_UNDEFINED || itemElem.kind == 0x00FFFFFF) return std::string();
-    // For item scripts (inv_ItemGetName / inv_ItemGetDescription), verify the target instance is still alive
-    if ((fn == g_fn_inv_ItemGetName || fn == g_fn_inv_ItemGetDescription) && g_fn_instance_exists) {
+    // For item scripts (inv_ItemGetName / inv_ItemGetDescription / inv_ArtifactStatString), verify the target instance is still alive
+    if ((fn == g_fn_inv_ItemGetName || fn == g_fn_inv_ItemGetDescription || fn == g_fn_inv_ArtifactStatString) && g_fn_instance_exists) {
         double id = RValueToDouble(itemElem);
         if (id <= 100000.0) return std::string();
         RValue exArg; MakeRealRValue(&exArg, id);
@@ -4659,14 +4668,91 @@ static std::string CallInvItemScript(YYGML_ScriptFn fn, const RValue& itemElem) 
     if ((src.kind & 0x1F) == KIND_STRING) {
         const char* s = RValueToString(src);
         if (s && s[0]) {
-            char cleaned[1024];
-            CleanTextForSpeech(s, cleaned, sizeof(cleaned));
-            out = cleaned;
+            if (cleanForSpeech) {
+                char cleaned[1024];
+                CleanTextForSpeech(s, cleaned, sizeof(cleaned));
+                out = cleaned;
+            } else {
+                out = s;
+            }
         }
     }
     int k = res.kind & 0x1F;
     if (g_fn_free_rvalue && (k == KIND_STRING || k == KIND_ARRAY || k == 6)) {
         g_fn_free_rvalue(&res);
+    }
+    return out;
+}
+
+static std::string CallInvItemScript(YYGML_ScriptFn fn, const RValue& itemElem) {
+    return CallInvItemScriptImpl(fn, itemElem, true);
+}
+
+static std::string CallInvItemScriptRaw(YYGML_ScriptFn fn, const RValue& itemElem) {
+    return CallInvItemScriptImpl(fn, itemElem, false);
+}
+
+static bool IsArtifactInstance(double itemInst) {
+    if (itemInst <= 100000.0) return false;
+    if (g_objIdx_artifact >= 0 && InstanceVarExists(g_savedSelf, g_savedOther, itemInst, "object_index")) {
+        if ((int)ReadInstanceReal(g_savedSelf, g_savedOther, itemInst, "object_index", -1.0) == g_objIdx_artifact)
+            return true;
+    }
+    return InstanceVarExists(g_savedSelf, g_savedOther, itemInst, "tier") &&
+           InstanceVarExists(g_savedSelf, g_savedOther, itemInst, "stat1");
+}
+
+static std::string ReadArtifactStatsText(double artInst) {
+    if (artInst <= 100000.0 || !g_fn_inv_ArtifactStatString) return std::string();
+    RValue rv; MakeRealRValue(&rv, artInst);
+    std::string stats = CallInvItemScript(g_fn_inv_ArtifactStatString, rv);
+    while (!stats.empty() && (stats.back() == ',' || stats.back() == ' ')) stats.pop_back();
+    return stats;
+}
+
+static std::string ReadArtifactOwnerText(double artInst) {
+    if (artInst <= 100000.0) return std::string();
+    for (int s = 1; s <= 6; s++) {
+        double c = PartyCreatureInst(s);
+        if (c <= 0 || !InstanceVarExists(g_savedSelf, g_savedOther, c, "item")) continue;
+        if (ReadInstanceReal(g_savedSelf, g_savedOther, c, "item", -1.0) == artInst) {
+            const char* nick = InstanceVarExists(g_savedSelf, g_savedOther, c, "nickname")
+                             ? ReadInstanceString(g_savedSelf, g_savedOther, c, "nickname") : NULL;
+            if (nick && nick[0]) {
+                char cleaned[256];
+                CleanTextForSpeech(nick, cleaned, sizeof(cleaned));
+                if (cleaned[0]) {
+                    std::string tpl;
+                    if (!ResolveGameTokenCached("L_ARTIFACT_OWNER", 16, tpl) || tpl.empty())
+                        tpl = "Equipped to {1}";
+                    size_t p = tpl.find("{1}");
+                    if (p != std::string::npos) tpl.replace(p, 3, cleaned);
+                    return tpl;
+                }
+            }
+        }
+    }
+    return std::string();
+}
+
+static std::vector<std::string> ReadArtifactEmptySlotLabels() {
+    static const char* kKeys[5] = {
+        "L_EMPTY_STAT_SLOT", "L_EMPTY_TRICK_SLOT", "L_EMPTY_TRAIT_SLOT",
+        "L_EMPTY_SPELL_SLOT", "L_EMPTY_NETHER_SLOT"
+    };
+    static const char* kFallback[5] = {
+        "(Empty Stat Slot)", "(Empty Trick Slot)", "(Empty Trait Slot)",
+        "(Empty Spell Slot)", "(Empty Nether Slot)"
+    };
+    std::vector<std::string> out;
+    out.reserve(5);
+    for (int i = 0; i < 5; i++) {
+        std::string s;
+        if (!ResolveGameTokenCached(kKeys[i], strlen(kKeys[i]), s) || s.empty())
+            s = kFallback[i];
+        char cleaned[256];
+        CleanTextForSpeech(s.c_str(), cleaned, sizeof(cleaned));
+        if (cleaned[0]) out.push_back(cleaned);
     }
     return out;
 }
@@ -5629,9 +5715,12 @@ static std::string ItemMenuReadout(double instId) {
     std::string str   = sgetClean("str");
     std::string quant = sgetClean("quant");
     std::string str2  = sgetClean("str2");
+    std::string cmpTxt = sgetClean("txt");
 
-    // Resolve item name from selected item ref (Materials/Nether Stones only put description in .str)
+    // Resolve item name from selected item ref (Materials/Nether Stones only put description in .str,
+    // and Equip Artifact writes comparison to .txt while skipping .str).
     std::string itemName;
+    double itemInst = -1;
     RValue itemRv; memset(&itemRv, 0, sizeof(itemRv));
     bool hasItemRv = ReadPagedItemRValue(instId, "items", page, perPage, sel, itemRv);
     if (!hasItemRv && InstanceVarExists(g_savedSelf, g_savedOther, instId, "item")) {
@@ -5642,7 +5731,7 @@ static std::string ItemMenuReadout(double instId) {
         hasItemRv = (RValueToDouble(itemRv) > 100000.0);
     }
     if (hasItemRv) {
-        double itemInst = RValueToDouble(itemRv);
+        itemInst = RValueToDouble(itemRv);
         itemName = CallInvItemScript(g_fn_inv_ItemGetName, itemRv);
         if (itemName.empty()) itemName = ResolveItemInstanceName(itemInst);
         if (!itemName.empty() && InstanceVarExists(g_savedSelf, g_savedOther, itemInst, "spellid")) {
@@ -5652,7 +5741,29 @@ static std::string ItemMenuReadout(double instId) {
     }
 
     std::string out;
-    if (!itemName.empty() && (str.empty() || str.find(itemName) == std::string::npos)) {
+    if (hasItemRv && IsArtifactInstance(itemInst)) {
+        // Always include live tier + stats/slots (inv_ArtifactStatString) for Artifacts view and
+        // Equip Artifact (where obj_itemmenu_Draw_64 writes comparison to .txt and skips .str).
+        std::string hdr = !itemName.empty() ? itemName : str;
+        int tier = (int)ReadInstanceReal(g_savedSelf, g_savedOther, itemInst, "tier", 0);
+        if (tier >= 1 && hdr.find(Tr(MSTR_TIER_WORD)) == std::string::npos &&
+            hdr.find("Tier") == std::string::npos) {
+            hdr += ", " + std::string(Tr(MSTR_TIER_WORD)) + " " + std::to_string(tier);
+        }
+        std::string stats = ReadArtifactStatsText(itemInst);
+        std::string owner = ReadArtifactOwnerText(itemInst);
+        if (!str.empty() && !stats.empty() && str.find(stats) != std::string::npos) {
+            out = str;
+            if (!itemName.empty() && out.find(itemName) == std::string::npos)
+                out = itemName + ". " + out;
+            out = FormatArtifactReadout(out, "", owner);
+        } else {
+            out = FormatArtifactReadout(hdr, stats, owner);
+        }
+        if (!cmpTxt.empty() && out.find(cmpTxt) == std::string::npos) {
+            out = FormatArtifactReadout(out, "", cmpTxt);
+        }
+    } else if (!itemName.empty() && (str.empty() || str.find(itemName) == std::string::npos)) {
         out = itemName;
         if (!str.empty()) out += ". " + str;
     } else {
@@ -5744,8 +5855,21 @@ static int BsuStage2Kind(double instId) {
     return 2;
 }
 
+static double BsuSelectedArtifact(double instId) {
+    int sel     = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "itemSelected", 1);
+    int page    = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "pageSelected", 1);
+    int perPage = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "itemsperpage", 18);
+    if (sel < 1) sel = 1;
+    if (page < 1) page = 1;
+    if (perPage < 1) perPage = 18;
+    double artInst = ReadPagedItemRef(instId, "arts", page, perPage, sel);
+    if (artInst > 100000.0) return artInst;
+    artInst = ReadInstanceReal(g_savedSelf, g_savedOther, instId, "art", -1);
+    return (artInst > 100000.0) ? artInst : -1.0;
+}
+
 static std::string BsuReadout(double instId, int stage) {
-    // Check live selection against syncedSel because Build runs before OnUpdate in Navigator::Tick.
+    // Check live selection against syncedSel within the same stage so arrowing settles cleanly.
     int liveSel = 1;
     if (stage == 0) liveSel = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "itemSelected", 1);
     else if (stage == 1) liveSel = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "slotSelected", 1);
@@ -5754,14 +5878,13 @@ static std::string BsuReadout(double instId, int stage) {
         const char* sv = (k == 2) ? "itemSelected2" : (k == 3) ? "itemSelected3" : "itemSelected4";
         liveSel = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, sv, 1);
     }
-    if (g_bsuSyncedSel > 0 && liveSel != g_bsuSyncedSel && !g_bsuLastReadout.empty())
+    if (stage == g_bsuLastStage && g_bsuSyncedSel > 0 && liveSel != g_bsuSyncedSel && !g_bsuLastReadout.empty())
         return g_bsuLastReadout;
-    // Wait 2 frames after a stage transition (e.g. returning from Stage 2 -> Stage 1 after socketing)
-    // so Draw_64 refreshes .slots[] before announcing (prevents stale "(Empty Stat Slot)" flash).
-    if (g_frameCount - g_bsuStageChangeFrame < 2)
-        return g_bsuLastReadout;
-    // Wait 2 frames after Brimstone changes on the same selection (e.g. pressing E to upgrade an artifact)
-    // so both global.brimstone and self.str (Tier) settle together before LiveWatch speaks once.
+
+    int mode = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "mode", 0);
+
+    // Wait 2 frames after Brimstone changes on Upgrade stage 0 (pressing E to upgrade an artifact)
+    // so global.brimstone, tier, stats, and cost settle together before LiveWatch speaks once.
     std::string curBrim = ReadGlobalNumericText("brimstone");
     if (!g_bsuLastBrim.empty() && curBrim != g_bsuLastBrim) {
         g_bsuLastBrim = curBrim;
@@ -5769,7 +5892,7 @@ static std::string BsuReadout(double instId, int stage) {
     } else if (g_bsuLastBrim.empty()) {
         g_bsuLastBrim = curBrim;
     }
-    if (g_frameCount - g_bsuBrimChangeFrame < 2 && !g_bsuLastReadout.empty())
+    if (stage == 0 && mode == 2 && g_frameCount - g_bsuBrimChangeFrame < 2 && !g_bsuLastReadout.empty())
         return g_bsuLastReadout;
 
     auto sgetClean = [&](double id, const char* k) -> std::string {
@@ -5781,10 +5904,8 @@ static std::string BsuReadout(double instId, int stage) {
         return std::string(cleaned);
     };
 
-    int mode = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "mode", 0);
-
-    auto readCostStr = [&]() -> std::string {
-        if (!InstanceVarExists(g_savedSelf, g_savedOther, instId, "cost")) return std::string();
+    auto readLiveCostNum = [&]() -> long long {
+        if (!InstanceVarExists(g_savedSelf, g_savedOther, instId, "cost")) return 0;
         RValue getArgs[2];
         MakeRealRValue(&getArgs[0], instId);
         RefString ref; MakeStringRValue(&getArgs[1], &ref, "cost");
@@ -5792,46 +5913,67 @@ static std::string BsuReadout(double instId, int stage) {
         g_fn_variable_instance_get(val, g_savedSelf, g_savedOther, 2, getArgs);
         if (val.kind == KIND_STRING) {
             const char* s = RValueToString(val);
-            if (s && s[0] && strcmp(s, "0") != 0) return std::string(s);
-            return std::string();
+            return (s && s[0]) ? strtoll(s, NULL, 10) : 0;
         }
-        long long n = (long long)RValueToDouble(val);
-        return (n > 0) ? std::to_string(n) : std::string();
+        return (long long)RValueToDouble(val);
     };
     auto trimTrailingPunct = [](std::string& s) {
         while (!s.empty() && (s.back() == ',' || s.back() == '.' || s.back() == ' '))
             s.pop_back();
     };
-    auto appendBrimstoneCost = [&](std::string& out) {
-        std::string costStr = readCostStr();
-        if (costStr.empty()) return;
+    auto appendBrimstoneAmount = [&](std::string& out, long long costVal) {
+        if (costVal <= 0) return;
         trimTrailingPunct(out);
         std::string brim = ReadGlobalNumericText("brimstone");
-        out += ". " + TrFmt(MSTR_COST_RES, costStr, Tr(MSTR_RES_BRIMSTONE));
+        out += ". " + TrFmt(MSTR_COST_RES, std::to_string(costVal), Tr(MSTR_RES_BRIMSTONE));
         if (!brim.empty()) out += TrFmt(MSTR_YOU_HAVE_COMMA, brim);
     };
 
     if (stage == 1) {
         int ssel = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "slotSelected", 1);
-        std::string slotTxt = ReadPagedArrayEntry(instId, "slots", 1, 20, ssel);
+        if (ssel < 1) ssel = 1;
+        // Read live slot text directly from inv_ArtifactStatString(art) so returning from Stage 2
+        // after socketing or entering Stage 1 immediately reflects the real slot (no Draw_64 lag).
+        std::string slotTxt;
+        double artInst = BsuSelectedArtifact(instId);
+        if (artInst > 100000.0 && g_fn_inv_ArtifactStatString) {
+            RValue artRv; MakeRealRValue(&artRv, artInst);
+            std::string rawStats = CallInvItemScriptRaw(g_fn_inv_ArtifactStatString, artRv);
+            std::string rawLine = ExtractNthArtifactSlotLine(rawStats, ssel);
+            if (!rawLine.empty()) {
+                char cleaned[512];
+                CleanTextForSpeech(rawLine.c_str(), cleaned, sizeof(cleaned));
+                slotTxt = cleaned;
+            }
+        }
+        if (slotTxt.empty()) {
+            slotTxt = ReadPagedArrayEntry(instId, "slots", 1, 20, ssel);
+        }
         if (g_debugMode) {
             static int s_lastDbgSlot = -999;
             if (ssel != s_lastDbgSlot) {
                 s_lastDbgSlot = ssel;
-                DebugLog("[BSU] stage=1 slotSel=%d slotTxt=\"%s\" str=\"%.80s\"",
-                    ssel, slotTxt.c_str(), sgetClean(instId, "str").c_str());
+                DebugLog("[BSU] stage=1 mode=%d slotSel=%d slotTxt=\"%s\" str=\"%.80s\"",
+                    mode, ssel, slotTxt.c_str(), sgetClean(instId, "str").c_str());
             }
         }
         std::string out;
         if (!slotTxt.empty()) {
             out = slotTxt;
         } else {
-            // Fallback: check slots[ssel] numeric type or .str
             std::string str = sgetClean(instId, "str");
             out = TrFmt(MSTR_SLOT_NUM, std::to_string(ssel));
             if (!str.empty()) { out += ". "; out += str; }
         }
-        appendBrimstoneCost(out);
+        bool isEmpty = IsArtifactSlotEmptyText(slotTxt, ReadArtifactEmptySlotLabels());
+        if (mode == 0) {
+            // Socket: show exact Brimstone cost on empty slots (Draw_64 never updates .cost in stage 1,
+            // and leaves stale .cost after returning from stage 2 onto a filled slot).
+            if (isEmpty) appendBrimstoneAmount(out, BlacksmithSocketSlotCost(ssel));
+        } else if (mode == 1) {
+            // Unsocket: Draw_64 hardcodes "1000" in L_UNSOCKET_COST without setting self.cost.
+            appendBrimstoneAmount(out, BlacksmithUnsocketSlotCost(ssel, isEmpty));
+        }
         g_bsuLastReadout = out;
         return out;
     }
@@ -5843,6 +5985,7 @@ static std::string BsuReadout(double instId, int stage) {
         const char* arrVar  = (k == 2) ? "mats"          : (k == 3) ? "gems"          : "stones";
         int sel  = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, selVar, 1);
         int page = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, pageVar, 1);
+        int ssel = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "slotSelected", 1);
         if (page < 1) page = 1;
         std::string str = sgetClean(instId, "str");
         std::string entry = ReadPagedArrayEntry(instId, arrVar, page, 18, sel);
@@ -5854,17 +5997,24 @@ static std::string BsuReadout(double instId, int stage) {
             static int s_lastDbg2 = -999;
             if (sel != s_lastDbg2) {
                 s_lastDbg2 = sel;
-                DebugLog("[BSU] stage=%d k=%d sel=%d entry=\"%s\" qty=%d str=\"%.80s\"",
-                    stage, k, sel, entry.c_str(), qty, str.c_str());
+                DebugLog("[BSU] stage=%d k=%d sel=%d slotSel=%d entry=\"%s\" qty=%d str=\"%.80s\"",
+                    stage, k, sel, ssel, entry.c_str(), qty, str.c_str());
             }
         }
-        // Draw_64 stage 2: the right panel is inv_ItemGetDescription(selected material / gem / stone),
-        // i.e. what the item grants when socketed. self.str still holds the stage-0 artifact name
-        // ("Sword (Tier: 3)"), so it is no longer appended to every material row.
+        // Speak name + quantity + Brimstone cost FIRST (before the long material description)
+        // so the player always hears the socketing cost immediately.
         std::string out = !entry.empty() ? entry : TrFmt(MSTR_MATERIAL_NUM, std::to_string(sel));
         if (qty > 0 && out.find("Owned") == std::string::npos &&
             out.find(Tr(MSTR_WORD_OWNED)) == std::string::npos)
             out += ", " + TrFmt(MSTR_QUANTITY_LBL, std::to_string(qty));
+
+        long long stage2Cost = readLiveCostNum();
+        if (stage2Cost <= 0 || (k != 4 && BlacksmithSocketSlotCost(ssel) > 0)) {
+            int fixedCost = BlacksmithSocketSlotCost(ssel);
+            if (fixedCost > 0) stage2Cost = fixedCost;
+        }
+        appendBrimstoneAmount(out, stage2Cost);
+
         if (itemRef > 0 && g_fn_inv_ItemGetDescription) {
             RValue refRv; MakeRealRValue(&refRv, itemRef);
             std::string desc = CallInvItemScript(g_fn_inv_ItemGetDescription, refRv);
@@ -5875,30 +6025,49 @@ static std::string BsuReadout(double instId, int stage) {
                     while (p < desc.size() && (desc[p] == '.' || desc[p] == ',' || desc[p] == ':' || desc[p] == ' ')) p++;
                     desc.erase(0, p);
                 }
-                if (!desc.empty()) out += ". " + desc;
+                if (!desc.empty()) {
+                    trimTrailingPunct(out);
+                    out += ". " + desc;
+                }
             }
         }
-        appendBrimstoneCost(out);
         g_bsuLastReadout = out;
         return out;
     }
 
-    // stage == 0: Artifact selection
-    std::string str = sgetClean(instId, "str");
-    if (str.empty()) {
-        double artInst = ReadInstanceReal(g_savedSelf, g_savedOther, instId, "art", -1);
-        if (artInst > 100000.0) {
-            str = sgetClean(artInst, "nickname");
-            int tier = (int)ReadInstanceReal(g_savedSelf, g_savedOther, artInst, "tier", 0);
-            if (!str.empty() && tier >= 1) str += ", " + std::string(Tr(MSTR_TIER_WORD)) + " " + std::to_string(tier);
+    // stage == 0: Artifact selection (Upgrade, Socket, Unsocket)
+    // Read live artifact name, tier, stats/slots, and owner directly from the selected artifact
+    // so players hear what's inside the artifact (e.g. "Sword, Tier 3. 12% Attack, (Empty Stat Slot)")
+    // before upgrading or socketing, with zero Draw_64 lag.
+    double artInst = BsuSelectedArtifact(instId);
+    std::string hdr;
+    int artTier = 0;
+    bool artAwakened = false;
+    if (artInst > 100000.0) {
+        RValue artRv; MakeRealRValue(&artRv, artInst);
+        std::string aname = CallInvItemScript(g_fn_inv_ItemGetName, artRv);
+        if (aname.empty()) aname = sgetClean(artInst, "nickname");
+        artTier = (int)ReadInstanceReal(g_savedSelf, g_savedOther, artInst, "tier", 0);
+        artAwakened = ReadInstanceReal(g_savedSelf, g_savedOther, artInst, "awakened", 0.0) > 0.0;
+        if (!aname.empty()) {
+            hdr = aname;
+            if (artTier >= 1) hdr += ", " + std::string(Tr(MSTR_TIER_WORD)) + " " + std::to_string(artTier);
         }
     }
-    if (str.empty()) return std::string();
-    std::string out = str;
-    trimTrailingPunct(out);
-    std::string eq = sgetClean(instId, "equipped");
-    if (!eq.empty() && out.find(eq) == std::string::npos) { out += ". "; out += eq; }
-    appendBrimstoneCost(out);
+    if (hdr.empty()) hdr = sgetClean(instId, "str");
+    if (hdr.empty()) return std::string();
+
+    std::string stats = (artInst > 100000.0) ? ReadArtifactStatsText(artInst) : std::string();
+    std::string eq = (artInst > 100000.0) ? ReadArtifactOwnerText(artInst) : std::string();
+    if (eq.empty()) eq = sgetClean(instId, "equipped");
+
+    std::string out = FormatArtifactReadout(hdr, stats, eq);
+    if (mode == 2) {
+        long long upgCost = (artInst > 100000.0)
+            ? (long long)BlacksmithUpgradeCost(artTier, artAwakened)
+            : readLiveCostNum();
+        appendBrimstoneAmount(out, upgCost);
+    }
     g_bsuLastReadout = out;
     return out;
 }
@@ -5913,10 +6082,11 @@ static void BsuBuild(graph::GraphBuilder& b) {
                     : (mode == 2)  ? std::string(Tr(MSTR_SCR_UPG_ART))
                     : (mode == 1)  ? std::string(Tr(MSTR_SCR_UNSOCK_ART))
                                    : std::string(Tr(MSTR_SCR_SOCK_ART));
-    // When cost == 0 (e.g. Socket/Unsocket stage 0), include owned Brimstone in the heading.
-    // When cost > 0 (e.g. Upgrade), BsuReadout already appends "Cost: X Brimstone, you have Y".
-    int curCost = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "cost", 0);
-    if (curCost <= 0) {
+    // Include owned Brimstone in the heading when items don't carry a per-item cost line
+    // (Socket/Unsocket stage 0 & stage 1). On Upgrade stage 0 and Socket stage 2, every item
+    // already announces "Cost: X Brimstone, you have Y".
+    bool headingShowsBrim = (stage == 0 && mode != 2) || (stage == 1);
+    if (headingShowsBrim) {
         std::string brim = ReadGlobalNumericText("brimstone");
         if (!brim.empty()) ctx += TrFmt(MSTR_YOU_HAVE_RES_C, brim, Tr(MSTR_RES_BRIMSTONE));
     }
@@ -5950,7 +6120,8 @@ static void BsuSync(bool immediate) {
     double instId = BsuInstId();
     if (instId <= 0) return;
     int stage = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "stage", 0);
-    if (stage != g_bsuLastStage) {
+    bool stageChanged = (stage != g_bsuLastStage);
+    if (stageChanged) {
         g_bsuLastStage = stage;
         g_bsuSyncedSel = -999;
         g_bsuRawSel    = -999;
@@ -5976,10 +6147,10 @@ static void BsuSync(bool immediate) {
     if (count < 1) count = 1;
     if (sel < 1) sel = 1;
     if (sel > count) sel = count;
-    if (!immediate) {
+    if (!immediate && !stageChanged) {
         if (sel != g_bsuRawSel) { g_bsuRawSel = sel; g_bsuSettle = 0; }
         if (sel == g_bsuSyncedSel) return;
-        if (++g_bsuSettle < 3) return;   // wait 3 frames (~50ms) so Step_0 (.str) and Draw_64 (.cost) both settle
+        if (++g_bsuSettle < 3) return;   // wait 3 frames (~50ms) when scrolling within a stage
     }
     g_bsuRawSel = sel;
     g_bsuSyncedSel = sel;
@@ -5997,6 +6168,55 @@ static void RegisterBsUpgradeScreen(nav::ScreenManager& mgr) {
     g_bsupgradeScreen.OnFocus    = []() { BsuSync(true); };
     g_bsupgradeScreen.OnUpdate   = []() { BsuSync(false); };
     mgr.Register(&g_bsupgradeScreen);
+}
+
+// --- View Artifact popup (obj_artifactview) --------------------------------
+// Opened from Creature -> View/Unequip Artifact -> View Artifact. Draws self.art's
+// name + inv_ArtifactStatString(self.art); dismissed with E or Q.
+static nav::Screen g_artifactViewScreen;
+
+static double ArtifactViewInstId() {
+    if (!g_navEnabled || g_objIdx_artifactview < 0) return -1;
+    return GetInstanceId(g_savedSelf, g_savedOther, g_objIdx_artifactview);
+}
+
+static std::string ArtifactViewReadout(double instId) {
+    double artInst = ReadInstanceReal(g_savedSelf, g_savedOther, instId, "art", -1.0);
+    if (artInst <= 100000.0) return std::string();
+    RValue artRv; MakeRealRValue(&artRv, artInst);
+    std::string name = CallInvItemScript(g_fn_inv_ItemGetName, artRv);
+    if (name.empty()) name = ResolveItemInstanceName(artInst);
+    int tier = (int)ReadInstanceReal(g_savedSelf, g_savedOther, artInst, "tier", 0);
+    std::string hdr = !name.empty() ? name : std::string(Tr(MSTR_WORD_ARTIFACT));
+    if (tier >= 1) hdr += ", " + std::string(Tr(MSTR_TIER_WORD)) + " " + std::to_string(tier);
+    std::string stats = ReadArtifactStatsText(artInst);
+    std::string owner = ReadArtifactOwnerText(artInst);
+    return FormatArtifactReadout(hdr, stats, owner);
+}
+
+static void RegisterArtifactViewScreen(nav::ScreenManager& mgr) {
+    g_artifactViewScreen.ScreenName = "";
+    g_artifactViewScreen.Layer      = 20;
+    g_artifactViewScreen.LiveWatch  = true;
+    g_artifactViewScreen.IsActive   = []() -> bool {
+        double id = ArtifactViewInstId();
+        return id > 0 && ReadInstanceReal(g_savedSelf, g_savedOther, id, "art", -1.0) > 100000.0;
+    };
+    g_artifactViewScreen.Build      = [](graph::GraphBuilder& b) {
+        double id = ArtifactViewInstId();
+        if (id <= 0) return;
+        graph::NodeVtable vt;
+        vt.Announcements.push_back(graph::NodeAnnouncement(
+            []() -> std::string {
+                double cur = ArtifactViewInstId();
+                return (cur > 0) ? ArtifactViewReadout(cur) : std::string();
+            }, graph::kind::Label, /*live=*/true));
+        b.Add(graph::ControlId::Structural("artview:1"), vt);
+    };
+    g_artifactViewScreen.OnFocus    = []() {
+        if (g_navigator) g_navigator->SyncToStructural(graph::ControlId::Structural("artview:1"));
+    };
+    mgr.Register(&g_artifactViewScreen);
 }
 
 // --- Manage Spell Gems (obj_equipspellgems) --------------------------------
@@ -15179,6 +15399,7 @@ static void RegisterListScreens(nav::ScreenManager& mgr) {
     RegisterBatch7Screens(mgr);
     RegisterBatch8Screens(mgr);
     RegisterListScreen(mgr, &g_artboxScreen);
+    RegisterArtifactViewScreen(mgr);
     RegisterListScreen(mgr, &g_itemMenuScreen);
     RegisterListScreen(mgr, &g_forgeScreen);
     RegisterBsUpgradeScreen(mgr);
@@ -15202,6 +15423,7 @@ static bool NavOwnsObject(int objIdx) {
     // (prevents legacy from speaking garbage fallback / loop scratch vars like obj_shop.name).
     if (objIdx == g_objIdx_battlespellbook && SpellBookInstId() > 0)          return true;
     if (objIdx == g_objIdx_artifactbox     && GetInstanceId(g_savedSelf, g_savedOther, g_objIdx_artifactbox) > 0) return true;
+    if (objIdx == g_objIdx_artifactview    && ArtifactViewInstId() > 0) return true;
     if (objIdx == g_objIdx_inspect         && InspectInstId() > 0)            return true;
     if (objIdx == g_objIdx_tutorialmsg     && TutorialInstId() > 0)           return true;
     if (objIdx == g_objIdx_achievemenu     && AchieveMenuInstId() > 0)        return true;
@@ -16100,6 +16322,10 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
             else if (strcmp(n, "obj_battletargetselector") == 0) g_objIdx_battletargetselector = objIdx;
             else if (strcmp(n, "obj_Control") == 0) g_objIdx_Control = objIdx;
             else if (strcmp(n, "obj_tutorialmsg") == 0) g_objIdx_tutorialmsg = objIdx;
+
+            // Artifact objects (separate if-chain to stay below MSVC C1061 nesting limit)
+            if (strcmp(n, "obj_artifact") == 0) g_objIdx_artifact = objIdx;
+            else if (strcmp(n, "obj_artifactview") == 0) g_objIdx_artifactview = objIdx;
 
             // Navigation system objects
             if (strcmp(n, "obj_player") == 0) g_objIdx_player = objIdx;

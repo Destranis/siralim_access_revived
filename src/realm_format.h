@@ -2256,3 +2256,105 @@ static inline int GetLanguageCsvColByCode(const char* code) {
     const LanguageInfo* info = FindLanguageByCode(code);
     return info ? info->csvCol : 2;
 }
+
+// ---------------------------------------------------------------------------
+// Blacksmith artifact socketing/unsocketing/upgrading costs & slot formatting
+// Verified against gml_Object_obj_bsupgrade_Draw_64 and KeyPress_69.
+// ---------------------------------------------------------------------------
+
+// Brimstone cost to socket into 1-based slot index (slots 1..8 have fixed costs;
+// slot 9 Nether Slot varies by stone rarity * 250 and returns 0 here so callers read live .cost).
+static inline int BlacksmithSocketSlotCost(int slotSelected) {
+    if (slotSelected == 1 || slotSelected == 2) return 100;
+    if (slotSelected == 3 || slotSelected == 4) return 2500;
+    if (slotSelected == 5 || slotSelected == 6) return 5000;
+    if (slotSelected == 7)                      return 10000;
+    if (slotSelected == 8)                      return 25000;
+    return 0;
+}
+
+// Brimstone cost to unsocket 1-based slot index (slot 1 is innate and cannot be unsocketed;
+// empty slots cannot be unsocketed; filled slots 2+ cost a flat 1000 Brimstone).
+static inline int BlacksmithUnsocketSlotCost(int slotSelected, bool isEmpty) {
+    if (slotSelected <= 1 || isEmpty) return 0;
+    return 1000;
+}
+
+// Brimstone cost to upgrade an artifact at the given tier/awakened state
+// (exact parity with obj_bsupgrade_Draw_64: 250 / 500 / 750 / 1000 / 5000 / 25000, or 0 if max awakened).
+static inline int BlacksmithUpgradeCost(int tier, bool awakened) {
+    if (tier < 10) return 250;
+    if (tier < 20) return 500;
+    if (tier < 30) return 750;
+    if (tier < 40) return 1000;
+    if (tier < 50) return 5000;
+    if (tier == 50 && !awakened) return 25000;
+    return 0;
+}
+
+// Extract the 1-based line from raw inv_ArtifactStatString() output (matching GameMaker's str_split on "\n").
+static inline std::string ExtractNthArtifactSlotLine(const std::string& rawStatString, int slot1Based) {
+    if (slot1Based < 1 || rawStatString.empty()) return std::string();
+    int cur = 0;
+    size_t pos = 0;
+    while (pos <= rawStatString.size()) {
+        size_t nl = rawStatString.find('\n', pos);
+        size_t end = (nl == std::string::npos) ? rawStatString.size() : nl;
+        std::string line = rawStatString.substr(pos, end - pos);
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t'))
+            line.pop_back();
+        size_t lead = 0;
+        while (lead < line.size() && (line[lead] == ' ' || line[lead] == '\t')) lead++;
+        if (lead > 0) line.erase(0, lead);
+        if (!line.empty()) {
+            ++cur;
+            if (cur == slot1Based) return line;
+        }
+        if (nl == std::string::npos) break;
+        pos = nl + 1;
+    }
+    return std::string();
+}
+
+// True when a cleaned artifact slot string represents an empty slot (localized or English).
+static inline bool IsArtifactSlotEmptyText(const std::string& slotText,
+                                           const std::vector<std::string>& localizedEmptyLabels) {
+    if (slotText.empty()) return false;
+    for (const std::string& lbl : localizedEmptyLabels) {
+        if (!lbl.empty() && (slotText == lbl || slotText.find(lbl) != std::string::npos))
+            return true;
+    }
+    // English fallback in case lcz() wasn't available
+    if (slotText.find("Empty Stat Slot")   != std::string::npos ||
+        slotText.find("Empty Trick Slot")  != std::string::npos ||
+        slotText.find("Empty Trait Slot")  != std::string::npos ||
+        slotText.find("Empty Spell Slot")  != std::string::npos ||
+        slotText.find("Empty Nether Slot") != std::string::npos) {
+        return true;
+    }
+    return false;
+}
+
+// Combine an artifact's header ("Sword (Tier: 3)"), live stats/slots ("12% Attack, (Empty Stat Slot)"),
+// and optional trailing info ("Equipped to X" or comparison text) without duplicating text or punctuation.
+static inline std::string FormatArtifactReadout(const std::string& header,
+                                                const std::string& statsText,
+                                                const std::string& extraDetail = std::string()) {
+    auto trimTrail = [](std::string s) {
+        while (!s.empty() && (s.back() == ',' || s.back() == '.' || s.back() == ' '))
+            s.pop_back();
+        return s;
+    };
+    std::string out = trimTrail(header);
+    std::string stats = trimTrail(statsText);
+    std::string extra = trimTrail(extraDetail);
+    if (!stats.empty() && out.find(stats) == std::string::npos) {
+        if (!out.empty()) out += ". ";
+        out += stats;
+    }
+    if (!extra.empty() && out.find(extra) == std::string::npos) {
+        if (!out.empty()) out += ". ";
+        out += extra;
+    }
+    return out;
+}

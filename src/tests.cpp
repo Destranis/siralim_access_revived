@@ -3807,6 +3807,63 @@ TEST(mod_i18n_localized_realm_format_helpers) {
     ASSERT_INT_EQ(GetModLanguageIndex(), 0);
 }
 
+TEST(blacksmith_socket_unsocket_and_upgrade_costs) {
+    // Verified against gml_Object_obj_bsupgrade_Draw_64
+    ASSERT_INT_EQ(BlacksmithSocketSlotCost(1), 100);
+    ASSERT_INT_EQ(BlacksmithSocketSlotCost(2), 100);
+    ASSERT_INT_EQ(BlacksmithSocketSlotCost(3), 2500);
+    ASSERT_INT_EQ(BlacksmithSocketSlotCost(4), 2500);
+    ASSERT_INT_EQ(BlacksmithSocketSlotCost(5), 5000);
+    ASSERT_INT_EQ(BlacksmithSocketSlotCost(6), 5000);
+    ASSERT_INT_EQ(BlacksmithSocketSlotCost(7), 10000);
+    ASSERT_INT_EQ(BlacksmithSocketSlotCost(8), 25000);
+    ASSERT_INT_EQ(BlacksmithSocketSlotCost(9), 0); // Nether slot varies by stone rarity * 250
+    ASSERT_INT_EQ(BlacksmithSocketSlotCost(0), 0);
+
+    // Unsocket: slot 1 and empty slots cannot be unsocketed; filled slots 2+ cost 1000
+    ASSERT_INT_EQ(BlacksmithUnsocketSlotCost(1, false), 0);
+    ASSERT_INT_EQ(BlacksmithUnsocketSlotCost(2, true), 0);
+    ASSERT_INT_EQ(BlacksmithUnsocketSlotCost(2, false), 1000);
+    ASSERT_INT_EQ(BlacksmithUnsocketSlotCost(7, false), 1000);
+
+    // Upgrade tiers & awakened cap
+    ASSERT_INT_EQ(BlacksmithUpgradeCost(1, false), 250);
+    ASSERT_INT_EQ(BlacksmithUpgradeCost(9, false), 250);
+    ASSERT_INT_EQ(BlacksmithUpgradeCost(10, false), 500);
+    ASSERT_INT_EQ(BlacksmithUpgradeCost(20, false), 750);
+    ASSERT_INT_EQ(BlacksmithUpgradeCost(30, false), 1000);
+    ASSERT_INT_EQ(BlacksmithUpgradeCost(40, false), 5000);
+    ASSERT_INT_EQ(BlacksmithUpgradeCost(50, false), 25000);
+    ASSERT_INT_EQ(BlacksmithUpgradeCost(50, true), 0);
+}
+
+TEST(artifact_slot_extraction_empty_detection_and_formatting) {
+    std::string raw = "[slot_stat] 12% Attack\n[slot_stat] (Empty Stat Slot)\n\n[slot_trick] (Empty Trick Slot)\n";
+    ASSERT_STR_EQ(ExtractNthArtifactSlotLine(raw, 1).c_str(), "[slot_stat] 12% Attack");
+    ASSERT_STR_EQ(ExtractNthArtifactSlotLine(raw, 2).c_str(), "[slot_stat] (Empty Stat Slot)");
+    ASSERT_STR_EQ(ExtractNthArtifactSlotLine(raw, 3).c_str(), "[slot_trick] (Empty Trick Slot)");
+    ASSERT_STR_EQ(ExtractNthArtifactSlotLine(raw, 4).c_str(), "");
+    ASSERT_STR_EQ(ExtractNthArtifactSlotLine(raw, 0).c_str(), "");
+
+    std::vector<std::string> emptyLabels = { "(Empty Stat Slot)", "(Leerer Wert-Platz)" };
+    ASSERT(IsArtifactSlotEmptyText("(Empty Stat Slot)", emptyLabels));
+    ASSERT(IsArtifactSlotEmptyText("(Leerer Wert-Platz)", emptyLabels));
+    ASSERT(IsArtifactSlotEmptyText("(Empty Trait Slot)", emptyLabels)); // English fallback
+    ASSERT(!IsArtifactSlotEmptyText("12% Attack", emptyLabels));
+    ASSERT(!IsArtifactSlotEmptyText("", emptyLabels));
+
+    ASSERT_STR_EQ(
+        FormatArtifactReadout("Sword, Tier 3", "12% Attack, (Empty Stat Slot)", "").c_str(),
+        "Sword, Tier 3. 12% Attack, (Empty Stat Slot)");
+    ASSERT_STR_EQ(
+        FormatArtifactReadout("Sword (Tier: 3).", "12% Attack, (Empty Stat Slot),", "Equipped to Fox").c_str(),
+        "Sword (Tier: 3). 12% Attack, (Empty Stat Slot). Equipped to Fox");
+    // Avoid duplicating stats already present in header
+    ASSERT_STR_EQ(
+        FormatArtifactReadout("Sword (Tier: 3). 12% Attack", "12% Attack", "").c_str(),
+        "Sword (Tier: 3). 12% Attack");
+}
+
 int main() {
     printf("=== Siralim Ultimate Accessibility Proxy Tests ===\n\n");
 
@@ -4126,6 +4183,10 @@ int main() {
     RUN_TEST(mod_i18n_all_tables_complete_15_langs);
     RUN_TEST(mod_i18n_language_switching_and_lookups);
     RUN_TEST(mod_i18n_localized_realm_format_helpers);
+
+    printf("\n[Blacksmith Costs & Artifact Readouts]\n");
+    RUN_TEST(blacksmith_socket_unsocket_and_upgrade_costs);
+    RUN_TEST(artifact_slot_extraction_empty_detection_and_formatting);
 
     printf("\n=== Results: %d/%d passed", g_testsPassed, g_testsRun);
     if (g_testsFailed > 0) {

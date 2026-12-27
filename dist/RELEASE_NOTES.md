@@ -13,19 +13,15 @@ Press F1 in-game to hear all mod keys. The README installed next to the mod has 
 
 ## What's new
 
-- Obstacle-avoiding navigation: pathfinding now routes cleanly around NPCs, castle decorations,
-  furniture, and solid interactables (not just walls) using live collision checks, refreshes
-  obstacles as you move so wandering NPCs and broken objects stay accurate, and announces
-  detour turns immediately when an obstacle blocks your path.
-- Multi-tile interactables: navigation now targets the full collision footprint of multi-tile
-  objects (such as the Tome of Credits, Wardrobe, Mailbox, Summoning Brazier, Teleportation
-  Shrine, and Realm Shrines), stopping cleanly on an interactable edge instead of pulling you
-  into the solid object.
-- Accurate arrival facing and `\` readout: fixed player facing detection so arrival prompts
-  ("Face north/south/east/west and interact") and the `\` status readout always announce the
-  true direction, and removed awkward "Face here" announcements when already on the target.
-- Castle navigation polish and Menagerie creatures: deduplicated Everett (removing the stray
-  "Customizable NPC" duplicate), switched castle decoration names to the game's live lookup
-  (fixing "Tome of Credits" and other castle stations across all 15 languages), and added your
-  party creatures resting in the Menagerie to navigation so you can walk straight to them and
-  interact.
+- Blacksmith socketing and unsocketing costs: empty slots in the Socket slot picker now announce
+  their exact Brimstone cost (`100` to `25000`), Unsocket now announces its `1000` Brimstone cost
+  on unsocketable slots, and the Socket material/gem/stone picker now announces Brimstone cost
+  right after the item name and quantity instead of after the long description.
+- Cleaner Blacksmith stage transitions: entering the slot picker no longer drops Slot 1's label,
+  and returning after socketing immediately reads the newly socketed stat without a stale empty
+  slot or stale cost.
+- Artifact contents across all artifact views: viewing artifacts before upgrading, socketing, or
+  unsocketing at the Blacksmith, browsing `Items -> Artifacts`, equipping an artifact from
+  `Creatures -> Equip Artifact` (including stat comparisons), inspecting a creature's equipped
+  artifact slot, and opening the `View Artifact` popup now announce the artifact's tier, all
+  filled stats/traits/spells, and empty slots.
