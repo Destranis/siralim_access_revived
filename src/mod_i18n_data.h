@@ -564,7 +564,9 @@ enum ModStrId {
     MSTR_HINT_CARD_ALBUM = 555,
     MSTR_LOCKED_LOWER = 556,
     MSTR_UNLOCKED_LOWER = 557,
-    MSTR_COUNT = 558
+    MSTR_BATTLE_INCREASED_DAMAGE = 558,
+    MSTR_BATTLE_REDUCED_DAMAGE = 559,
+    MSTR_COUNT = 560
 };
 
 static const char* const kModStrings[MSTR_COUNT][MOD_LANG_COUNT] = {
@@ -1126,6 +1128,8 @@ static const char* const kModStrings[MSTR_COUNT][MOD_LANG_COUNT] = {
     /* HINT_CARD_ALBUM */ { "Press {1} to {2}, F to {3}", "Appuyez sur {1} : {2}, F : {3}", "Pulsa {1}: {2}, F: {3}", "Drücke {1}: {2}, F: {3}", "Premi {1}: {2}, F: {3}", "Pressione {1}: {2}, F: {3}", "Druk op {1}: {2}, F: {3}", "Naciśnij {1}: {2}, F: {3}", "{1}: {2}, F: {3}", "Нажмите {1}: {2}, F: {3}", "Натисніть {1}: {2}, F: {3}", "{1}キー：{2}、Fキー：{3}", "{1} 키: {2}, F 키: {3}", "按 {1}：{2}，按 F：{3}", "按 {1}：{2}，按 F：{3}" },
     /* LOCKED_LOWER */ { "locked", "verrouillée", "bloqueada", "gesperrt", "bloccata", "bloqueada", "vergrendeld", "zablokowane", "kilitli", "заблокировано", "заблоковано", "ロック済", "잠김", "已鎖定", "已锁定" },
     /* UNLOCKED_LOWER */ { "unlocked", "déverrouillée", "desbloqueada", "entsperrt", "sbloccata", "desbloqueada", "ontgrendeld", "odblokowane", "kilitsiz", "разблокировано", "розблоковано", "ロック解除", "잠금 해제", "未鎖定", "未锁定" },
+    /* BATTLE_INCREASED_DAMAGE */ { "Increased damage", "Dégâts augmentés", "Daño aumentado", "Erhöhter Schaden", "Danni aumentati", "Dano aumentado", "Verhoogde schade", "Zwiększone obrażenia", "Artırılmış hasar", "Повышенный урон", "Збільшена шкода", "ダメージ増加", "피해 증가", "傷害提高", "伤害提高" },
+    /* BATTLE_REDUCED_DAMAGE */ { "Reduced damage", "Dégâts réduits", "Daño reducido", "Verringerter Schaden", "Danni ridotti", "Dano reduzido", "Verminderde schade", "Zmniejszone obrażenia", "Azaltılmış hasar", "Сниженный урон", "Зменшена шкода", "ダメージ減少", "피해 감소", "傷害降低", "伤害降低" },
 };
 
 struct ModNamedTranslation {

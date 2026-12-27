@@ -2297,6 +2297,8 @@ static bool FormatBattleFloatingText_Test(const char* rawText, char* out, int ou
         return false;
     }
     bool isHeal = IsHealingFloatingColor_Test(colorVal, rawText);
+    int dmgMatchup = isHeal ? -1 : BattleFloatingDamageMatchup(rawText);
+    const char* matchupLbl = BattleClassMatchupLabel(dmgMatchup);
     char cleaned[256];
     CleanTextForSpeech(rawText, cleaned, sizeof(cleaned));
     char* start = cleaned;
@@ -2323,7 +2325,10 @@ static bool FormatBattleFloatingText_Test(const char* rawText, char* out, int ou
         size_t copyLen = cleanLen < sizeof(numPart) - 1 ? cleanLen : sizeof(numPart) - 1;
         memcpy(numPart, start, copyLen);
         numPart[copyLen] = '\0';
-        snprintf(out, outSize, "%s %s", numPart, verb);
+        if (matchupLbl && matchupLbl[0])
+            snprintf(out, outSize, "%s %s, %s", numPart, verb, matchupLbl);
+        else
+            snprintf(out, outSize, "%s %s", numPart, verb);
         return true;
     }
     if (numEnd > 0 && numEnd < len) {
@@ -2335,7 +2340,10 @@ static bool FormatBattleFloatingText_Test(const char* rawText, char* out, int ou
             size_t copyLen = cleanLen < sizeof(numPart) - 1 ? cleanLen : sizeof(numPart) - 1;
             memcpy(numPart, start, copyLen);
             numPart[copyLen] = '\0';
-            snprintf(out, outSize, "%s %s %s", numPart, verb, rest);
+            if (matchupLbl && matchupLbl[0])
+                snprintf(out, outSize, "%s %s %s, %s", numPart, verb, rest, matchupLbl);
+            else
+                snprintf(out, outSize, "%s %s %s", numPart, verb, rest);
             return true;
         }
     }
@@ -2380,7 +2388,9 @@ TEST(floating_text_pure_damage_and_crit) {
     ASSERT(FormatBattleFloatingText_Test("[font_18]199", buf, sizeof(buf)));
     ASSERT_STR_EQ(buf, "199 damage");
     ASSERT(FormatBattleFloatingText_Test("[font_18][battle_damageincreased]10!", buf, sizeof(buf)));
-    ASSERT_STR_EQ(buf, "10 critical damage");
+    ASSERT_STR_EQ(buf, "10 critical damage, Increased damage");
+    ASSERT(FormatBattleFloatingText_Test("[font_18][battle_damagedecreased]12\n[font_14](Attack)", buf, sizeof(buf)));
+    ASSERT_STR_EQ(buf, "12 damage (Attack), Reduced damage");
     ASSERT(FormatBattleFloatingText_Test("[font_18]9!\n[font_14](Bazooka)", buf, sizeof(buf)));
     ASSERT_STR_EQ(buf, "9 critical damage (Bazooka)");
     ASSERT(FormatBattleFloatingText_Test("[font_18]6\n", buf, sizeof(buf)));
@@ -3864,6 +3874,103 @@ TEST(artifact_slot_extraction_empty_detection_and_formatting) {
         "Sword (Tier: 3). 12% Attack");
 }
 
+TEST(battle_class_matchup_all_pairs) {
+    // Verified against gml_Script_bc_ClassGetMatchup: Life > Death > Chaos > Sorcery > Nature > Life
+    const char* classes[5] = { "Life", "Death", "Chaos", "Sorcery", "Nature" };
+    for (int a = 0; a < 5; a++) {
+        for (int d = 0; d < 5; d++) {
+            int expected = -1;
+            if ((a + 1) % 5 == d) expected = 1;
+            else if ((d + 1) % 5 == a) expected = 0;
+            ASSERT_INT_EQ(BattleClassMatchup(classes[a], classes[d]), expected);
+        }
+    }
+    // Case-insensitive and invalid inputs
+    ASSERT_INT_EQ(BattleClassMatchup("life", "DEATH"), 1);
+    ASSERT_INT_EQ(BattleClassMatchup("DEATH", "life"), 0);
+    ASSERT_INT_EQ(BattleClassMatchup("Chaos", "Life"), -1);
+    ASSERT_INT_EQ(BattleClassMatchup("", "Life"), -1);
+    ASSERT_INT_EQ(BattleClassMatchup(nullptr, "Life"), -1);
+    ASSERT_STR_EQ(BattleClassMatchupLabel(1), "Increased damage");
+    ASSERT_STR_EQ(BattleClassMatchupLabel(0), "Reduced damage");
+    ASSERT_STR_EQ(BattleClassMatchupLabel(-1), "");
+}
+
+TEST(battle_health_bar_percent_and_resistant_debuffs) {
+    ASSERT_INT_EQ(BattleHealthBarPercent(300, 300), 100);
+    ASSERT_INT_EQ(BattleHealthBarPercent(350, 300), 100);
+    ASSERT_INT_EQ(BattleHealthBarPercent(0, 300), 0);
+    ASSERT_INT_EQ(BattleHealthBarPercent(150, 300), 50);
+    ASSERT_INT_EQ(BattleHealthBarPercent(1, 1000), 1);    // living creature never rounds to 0%
+    ASSERT_INT_EQ(BattleHealthBarPercent(999, 1000), 99); // damaged creature never rounds to 100%
+    ASSERT_INT_EQ(BattleHealthBarPercent(-1, 300), -1);
+    ASSERT_INT_EQ(BattleHealthBarPercent(100, 0), -1);
+
+    ASSERT_INT_EQ(BattleFloatingDamageMatchup("[font_18][battle_damageincreased]42"), 1);
+    ASSERT_INT_EQ(BattleFloatingDamageMatchup("[font_18][battle_damagedecreased]12"), 0);
+    ASSERT_INT_EQ(BattleFloatingDamageMatchup("[font_18]25"), -1);
+
+    ASSERT_STR_EQ(ResistantDebuffLczKey(21), "L_RESISTANT_FROZEN");
+    ASSERT_STR_EQ(ResistantDebuffLczKey(23), "L_RESISTANT_SCORN");
+    ASSERT_STR_EQ(ResistantDebuffLczKey(24), "L_RESISTANT_SILENCE");
+    ASSERT_STR_EQ(ResistantDebuffLczKey(25), "L_RESISTANT_SLEEP");
+    ASSERT_STR_EQ(ResistantDebuffLczKey(26), "L_RESISTANT_SNARED");
+    ASSERT_STR_EQ(ResistantDebuffLczKey(27), "L_RESISTANT_STONE");
+    ASSERT_STR_EQ(ResistantDebuffLczKey(33), "L_RESISTANT_BLEED");
+    ASSERT(ResistantDebuffLczKey(1) == nullptr);
+    ASSERT(ResistantDebuffLczKey(99) == nullptr);
+}
+
+TEST(battle_target_header_sighted_parity_and_knowledge_gate) {
+    // 1. Enemy targeted for Attack, Knowledge LOCKED: no level, no HP, matchup shown
+    std::string eAttackLocked = FormatBattleTargetHeader(
+        true, "Direwolf", 12, "Death", "Hound", false, 225, 300,
+        /*isInspectSheet=*/false, /*showEnemyLevel=*/false, /*enemyKnowledgeUnlocked=*/false, /*classMatchup=*/1);
+    ASSERT_STR_EQ(eAttackLocked.c_str(), "Enemy Direwolf, Death. Increased damage.");
+
+    // 2. Enemy targeted for Attack, Knowledge UNLOCKED: no level, Health Bar percentage (NOT exact HP), matchup shown
+    std::string eAttackKnown = FormatBattleTargetHeader(
+        true, "Direwolf", 12, "Death", "Hound", false, 225, 300,
+        false, false, true, 1);
+    ASSERT_STR_EQ(eAttackKnown.c_str(), "Enemy Direwolf, Death, HP 75%. Increased damage.");
+
+    // 3. Enemy targeted for Cast, weak matchup, Knowledge LOCKED
+    std::string eCastWeak = FormatBattleTargetHeader(
+        true, "Dryad", 12, "Nature", "Dryad", false, 300, 300,
+        false, false, false, 0);
+    ASSERT_STR_EQ(eCastWeak.c_str(), "Enemy Dryad, Nature. Reduced damage.");
+
+    // 4. Enemy targeted in Inspect mode, Knowledge LOCKED: level shown (L_B_ISLEVEL), HP still hidden, no matchup
+    std::string eInspectTargetLocked = FormatBattleTargetHeader(
+        true, "Direwolf", 12, "Death", "Hound", false, 150, 300,
+        false, true, false, -1);
+    ASSERT_STR_EQ(eInspectTargetLocked.c_str(), "Enemy Direwolf, Level 12, Death.");
+
+    // 5. Enemy targeted in Inspect mode, Knowledge UNLOCKED: level + Health Bar percentage
+    std::string eInspectTargetKnown = FormatBattleTargetHeader(
+        true, "Direwolf", 12, "Death", "Hound", false, 150, 300,
+        false, true, true, -1);
+    ASSERT_STR_EQ(eInspectTargetKnown.c_str(), "Enemy Direwolf, Level 12, Death, HP 50%.");
+
+    // 6. Enemy inside full Inspect sheet (obj_inspect): always shows Level, Class, Race, exact HP regardless of Knowledge
+    std::string eInspectSheet = FormatBattleTargetHeader(
+        true, "Direwolf", 12, "Death", "Hound", false, 150, 300,
+        true, true, false, -1);
+    ASSERT_STR_EQ(eInspectSheet.c_str(), "Enemy Direwolf, Level 12, Death, Hound, HP 150 of 300.");
+
+    // 7. Ally targeted: always shows exact HP (always visible on party panels)
+    std::string allyTarget = FormatBattleTargetHeader(
+        false, "Unicorn", 10, "Life", "Unicorn", false, 80, 100,
+        false, false, false, -1);
+    ASSERT_STR_EQ(allyTarget.c_str(), "Ally Unicorn, Level 10, Life, HP 80 of 100.");
+
+    // 8. Dead enemy: Dead shown, matchup suppressed
+    std::string deadEnemy = FormatBattleTargetHeader(
+        true, "Direwolf", 12, "Death", "Hound", true, 0, 300,
+        false, false, false, 1);
+    ASSERT_STR_EQ(deadEnemy.c_str(), "Enemy Direwolf, Death, Dead.");
+}
+
 int main() {
     printf("=== Siralim Ultimate Accessibility Proxy Tests ===\n\n");
 
@@ -4187,6 +4294,11 @@ int main() {
     printf("\n[Blacksmith Costs & Artifact Readouts]\n");
     RUN_TEST(blacksmith_socket_unsocket_and_upgrade_costs);
     RUN_TEST(artifact_slot_extraction_empty_detection_and_formatting);
+
+    printf("\n[Combat Matchups, Knowledge Gate & Debuff Resistance]\n");
+    RUN_TEST(battle_class_matchup_all_pairs);
+    RUN_TEST(battle_health_bar_percent_and_resistant_debuffs);
+    RUN_TEST(battle_target_header_sighted_parity_and_knowledge_gate);
 
     printf("\n=== Results: %d/%d passed", g_testsPassed, g_testsRun);
     if (g_testsFailed > 0) {

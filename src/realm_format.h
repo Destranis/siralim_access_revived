@@ -2358,3 +2358,151 @@ static inline std::string FormatArtifactReadout(const std::string& header,
     }
     return out;
 }
+
+// ---------------------------------------------------------------------------
+// Combat class matchups, Knowledge-gated enemy health bars, and debuff resistance
+// Verified against gml_Script_bc_ClassGetMatchup, gml_Script_bc_TargetSingleEnemy,
+// gml_Object_obj_creature_Draw_64, and gml_Object_obj_inspect_Draw_64.
+// ---------------------------------------------------------------------------
+
+// Exact parity with gml_Script_bc_ClassGetMatchup(attackerClass, defenderClass):
+//   Life > Death > Chaos > Sorcery > Nature > Life
+// Returns:
+//    1  -> attacker is strong against defender (deals increased damage, [battle_damageincreased])
+//    0  -> attacker is weak against defender   (deals reduced damage,   [battle_damagedecreased])
+//   -1  -> neutral (or unrecognized class)
+static inline int BattleClassMatchup(const char* attackerClass, const char* defenderClass) {
+    if (!attackerClass || !defenderClass || !attackerClass[0] || !defenderClass[0]) return -1;
+    auto toIdx = [](const char* s) -> int {
+        std::string lo;
+        for (const char* p = s; *p; ++p) {
+            char c = *p;
+            if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+            lo += c;
+        }
+        if (lo == "life")    return 0;
+        if (lo == "death")   return 1;
+        if (lo == "chaos")   return 2;
+        if (lo == "sorcery") return 3;
+        if (lo == "nature")  return 4;
+        return -1;
+    };
+    int a = toIdx(attackerClass);
+    int d = toIdx(defenderClass);
+    if (a < 0 || d < 0) return -1;
+    if ((a + 1) % 5 == d) return 1; // strong: Life->Death->Chaos->Sorcery->Nature->Life
+    if ((d + 1) % 5 == a) return 0; // weak:   reverse cycle
+    return -1;
+}
+
+// Localized label for a BattleClassMatchup() result (1 = Increased damage, 0 = Reduced damage, -1 = "").
+static inline const char* BattleClassMatchupLabel(int matchup) {
+    if (matchup == 1) return Tr(MSTR_BATTLE_INCREASED_DAMAGE);
+    if (matchup == 0) return Tr(MSTR_BATTLE_REDUCED_DAMAGE);
+    return "";
+}
+
+// Detect [battle_damageincreased] / [battle_damagedecreased] tag in raw obj_floatingtext.text.
+// Returns 1 (increased), 0 (reduced), or -1 (neutral).
+static inline int BattleFloatingDamageMatchup(const char* rawText) {
+    if (!rawText || !rawText[0]) return -1;
+    if (strstr(rawText, "[battle_damageincreased]") != nullptr) return 1;
+    if (strstr(rawText, "[battle_damagedecreased]") != nullptr) return 0;
+    return -1;
+}
+
+// Enemy battlefield Health Bar percentage (matching obj_creature_Draw_64's shown_hp / hpmax bar).
+// Returns -1 when hp/hpmax invalid, 0 when dead (hp <= 0), 100 when full (hp >= hpmax),
+// and 1..99 for partial health so a living creature never rounds down to 0% or up to 100%.
+static inline int BattleHealthBarPercent(double hp, double hpmax) {
+    if (hpmax <= 0.0 || hp < 0.0) return -1;
+    if (hp <= 0.0) return 0;
+    if (hp >= hpmax) return 100;
+    int pct = (int)((hp * 100.0 / hpmax) + 0.5);
+    if (pct < 1) pct = 1;
+    if (pct > 99) pct = 99;
+    return pct;
+}
+
+// Map a debuff condition ID (cid) to its L_RESISTANT_* localization key when crit.resistant is true.
+// Exact 7 IDs verified from gml_Object_obj_inspect_Draw_64 (0x146F62C24..0x146F62F44).
+static inline const char* ResistantDebuffLczKey(int cid) {
+    switch (cid) {
+        case 21: return "L_RESISTANT_FROZEN";
+        case 23: return "L_RESISTANT_SCORN";
+        case 24: return "L_RESISTANT_SILENCE";
+        case 25: return "L_RESISTANT_SLEEP";
+        case 26: return "L_RESISTANT_SNARED";
+        case 27: return "L_RESISTANT_STONE";
+        case 33: return "L_RESISTANT_BLEED";
+        default: return nullptr;
+    }
+}
+
+// Format a combat target or inspect creature header with exact sighted-player parity:
+//  - Detailed Inspect (isInspectSheet = true): always shows Level, Class, Race, and exact HP (X of Y).
+//  - Allies during target selection: shows Level, Class, and exact HP (always visible on party HUD).
+//  - Enemies during target selection (isEnemy && !isInspectSheet):
+//      * Level is shown ONLY in Inspect target mode (showEnemyLevel = true, matching L_B_ISLEVEL).
+//      * Health is hidden unless enemyKnowledgeUnlocked is true (matching obj_creature_Draw_64),
+//        and when unlocked shows Health Bar percentage (HP N%), not exact HP numbers.
+//      * Class matchup (1 = Increased damage, 0 = Reduced damage) is spoken when targeting an enemy
+//        for Attack or Cast.
+static inline std::string FormatBattleTargetHeader(
+    bool isEnemy,
+    const std::string& name,
+    int level,
+    const std::string& displayClass,
+    const std::string& race,
+    bool dead,
+    double hp,
+    double hpmax,
+    bool isInspectSheet,
+    bool showEnemyLevel,
+    bool enemyKnowledgeUnlocked,
+    int classMatchup)
+{
+    std::string out = std::string(Tr(isEnemy ? MSTR_WORD_ENEMY : MSTR_WORD_ALLY)) + " " +
+                      (name.empty() ? std::string(Tr(MSTR_WORD_CREATURE)) : name);
+
+    bool includeLevel = (!isEnemy || isInspectSheet || showEnemyLevel);
+    if (includeLevel && level >= 1) {
+        out += ", " + std::string(Tr(MSTR_WORD_LEVEL)) + " " + std::to_string(level);
+    }
+    if (!displayClass.empty()) {
+        out += ", " + displayClass;
+    }
+    if (isInspectSheet && !race.empty()) {
+        out += ", " + race;
+    }
+
+    if (dead) {
+        out += ", " + std::string(Tr(MSTR_WORD_DEAD)) + ".";
+    } else if (!isEnemy || isInspectSheet) {
+        if (hpmax > 0) {
+            out += ", " + std::string(Tr(MSTR_WORD_HP)) + " " + TrPosOf((int)hp, (int)hpmax) + ".";
+        } else if (hp >= 0) {
+            out += ", " + std::string(Tr(MSTR_WORD_HP)) + " " + std::to_string((long long)hp) + ".";
+        } else {
+            out += ".";
+        }
+    } else if (enemyKnowledgeUnlocked) {
+        int pct = BattleHealthBarPercent(hp, hpmax);
+        if (pct >= 0) {
+            out += ", " + std::string(Tr(MSTR_WORD_HP)) + " " + std::to_string(pct) + "%.";
+        } else {
+            out += ".";
+        }
+    } else {
+        out += ".";
+    }
+
+    if (isEnemy && !isInspectSheet && !dead) {
+        const char* matchupLbl = BattleClassMatchupLabel(classMatchup);
+        if (matchupLbl && matchupLbl[0]) {
+            out += " " + std::string(matchupLbl) + ".";
+        }
+    }
+
+    return out;
+}

@@ -1053,6 +1053,8 @@ static bool FormatBattleFloatingText(const char* rawText, char* out, int outSize
         return false;
     }
     bool isHeal = IsHealingFloatingColor(colorVal, rawText);
+    int dmgMatchup = isHeal ? -1 : BattleFloatingDamageMatchup(rawText);
+    const char* matchupLbl = BattleClassMatchupLabel(dmgMatchup);
 
     char cleaned[256];
     CleanTextForSpeech(rawText, cleaned, sizeof(cleaned));
@@ -1087,7 +1089,10 @@ static bool FormatBattleFloatingText(const char* rawText, char* out, int outSize
         size_t copyLen = cleanLen < sizeof(numPart) - 1 ? cleanLen : sizeof(numPart) - 1;
         memcpy(numPart, start, copyLen);
         numPart[copyLen] = '\0';
-        snprintf(out, outSize, "%s %s", numPart, verb);
+        if (matchupLbl && matchupLbl[0])
+            snprintf(out, outSize, "%s %s, %s", numPart, verb, matchupLbl);
+        else
+            snprintf(out, outSize, "%s %s", numPart, verb);
         return true;
     }
     // Leading number followed by parenthesized source, e.g. "1, ({CONDNAME_BUFF_MEND})" or "9! (Bazooka)"
@@ -1100,7 +1105,10 @@ static bool FormatBattleFloatingText(const char* rawText, char* out, int outSize
             size_t copyLen = cleanLen < sizeof(numPart) - 1 ? cleanLen : sizeof(numPart) - 1;
             memcpy(numPart, start, copyLen);
             numPart[copyLen] = '\0';
-            snprintf(out, outSize, "%s %s %s", numPart, verb, rest);
+            if (matchupLbl && matchupLbl[0])
+                snprintf(out, outSize, "%s %s %s, %s", numPart, verb, rest, matchupLbl);
+            else
+                snprintf(out, outSize, "%s %s %s", numPart, verb, rest);
             return true;
         }
     }
@@ -6991,29 +6999,56 @@ static std::string FormatBattleCreatureBrief(double critInst, bool includeStats,
         if (xp >= 0) lvl = std::max(1, (int)floor(sqrt(xp / 20.0)));
     }
 
-    std::string cls  = sget(critInst, "class");
+    std::string rawCls;
+    if (InstanceVarExists(g_savedSelf, g_savedOther, critInst, "class")) {
+        const char* rc = ReadInstanceString(g_savedSelf, g_savedOther, critInst, "class");
+        if (rc && rc[0]) rawCls = rc;
+    }
+    std::string cls = rawCls;
+    if (!cls.empty()) {
+        int cidx = ClassIndexFromName(cls.c_str());
+        const char* locCls = (cidx >= 0) ? GetLocalizedClassName(cidx) : NULL;
+        if (locCls && locCls[0]) cls = locCls;
+    }
     std::string race = sget(critInst, "race");
 
-    double hp = ReadInstanceReal(g_savedSelf, g_savedOther, critInst, "hp", -1);
-    if (hp < 0) hp = ReadInstanceReal(g_savedSelf, g_savedOther, critInst, "shown_hp", -1);
+    // For enemy battlefield Health Bar (target selection), obj_creature_Draw_64 renders shown_hp / hpmax
+    // ONLY when self.knowledge is true (Rank E+ Knowledge, identifycreature, or biome == 21).
+    double hp = (isEnemy && !includeStats)
+        ? ReadInstanceReal(g_savedSelf, g_savedOther, critInst, "shown_hp", -1)
+        : ReadInstanceReal(g_savedSelf, g_savedOther, critInst, "hp", -1);
+    if (hp < 0) {
+        hp = (isEnemy && !includeStats)
+            ? ReadInstanceReal(g_savedSelf, g_savedOther, critInst, "hp", -1)
+            : ReadInstanceReal(g_savedSelf, g_savedOther, critInst, "shown_hp", -1);
+    }
     double hpmax = ReadInstanceReal(g_savedSelf, g_savedOther, critInst, "hpmax", -1);
     if (hpmax < 0) hpmax = ReadInstanceReal(g_savedSelf, g_savedOther, critInst, "maxhp", -1);
     bool dead = (ReadInstanceReal(g_savedSelf, g_savedOther, critInst, "dead", 0) > 0) || (hpmax > 0 && hp <= 0);
 
-    std::string out = std::string(Tr(isEnemy ? MSTR_WORD_ENEMY : MSTR_WORD_ALLY)) + " " + name;
-    if (lvl >= 1)     out += ", " + std::string(Tr(MSTR_WORD_LEVEL)) + " " + std::to_string(lvl);
-    if (!cls.empty()) out += ", " + cls;
-    if (includeStats && !race.empty()) out += ", " + race;
-
-    if (dead) {
-        out += ", " + std::string(Tr(MSTR_WORD_DEAD)) + ".";
-    } else if (hpmax > 0) {
-        out += ", " + std::string(Tr(MSTR_WORD_HP)) + " " + TrPosOf((int)hp, (int)hpmax) + ".";
-    } else if (hp >= 0) {
-        out += ", " + std::string(Tr(MSTR_WORD_HP)) + " " + std::to_string((long long)hp) + ".";
-    } else {
-        out += ".";
+    bool showEnemyLevel = false;
+    bool enemyKnowledgeUnlocked = false;
+    int classMatchup = -1;
+    if (isEnemy && !includeStats) {
+        std::string action;
+        const char* pa = ReadGlobalString(g_savedSelf, g_savedOther, "playeraction");
+        if (pa && pa[0]) action = pa;
+        showEnemyLevel = (action == "inspect");
+        enemyKnowledgeUnlocked = (ReadInstanceReal(g_savedSelf, g_savedOther, critInst, "knowledge", 0.0) > 0.5);
+        if ((action == "attack" || action == "cast") && !dead && !rawCls.empty()) {
+            double turnCrit = ReadGlobalReal(g_savedSelf, g_savedOther, "creatureturn");
+            if (turnCrit > 100000.0 && InstanceVarExists(g_savedSelf, g_savedOther, turnCrit, "class")) {
+                const char* atkCls = ReadInstanceString(g_savedSelf, g_savedOther, turnCrit, "class");
+                if (atkCls && atkCls[0]) {
+                    classMatchup = BattleClassMatchup(atkCls, rawCls.c_str());
+                }
+            }
+        }
     }
+
+    std::string out = FormatBattleTargetHeader(
+        isEnemy, name, lvl, cls, race, dead, hp, hpmax,
+        includeStats, showEnemyLevel, enemyKnowledgeUnlocked, classMatchup);
 
     if (includeStats) {
         std::string persText = ReadCreaturePersonalityText(critInst);
@@ -7126,6 +7161,9 @@ static std::string FormatInspectConditionsPage(double instId, double critInst, c
             int startIdx = (subPage - 1) * perPage + 1;
             int endIdx = startIdx + perPage - 1;
             if (total > 0 && endIdx > total) endIdx = total;
+            bool isDebuffsPage = (!isMinion && arrName && strcmp(arrName, "debuffs") == 0);
+            bool critResistant = isDebuffsPage && (critInst > 100000.0) &&
+                                 (ReadInstanceReal(g_savedSelf, g_savedOther, critInst, "resistant", 0.0) > 0.5);
             for (int k = startIdx; k <= endIdx; k++) {
                 RValue el;
                 if (!ReadArrayElement(arr, k, el)) break;
@@ -7134,7 +7172,22 @@ static std::string FormatInspectConditionsPage(double instId, double critInst, c
 
                 RValue cidRv; MakeRealRValue(&cidRv, (double)cid);
                 std::string cname = CallInvItemScript(g_fn_scr_RawConditionName, cidRv);
-                std::string cdesc = CallInvItemScript(g_fn_scr_ConditionDesc, cidRv);
+                std::string cdesc;
+                // Exact parity with obj_inspect_Draw_64: resistant creatures replace the normal
+                // description for the 7 resistible debuffs with "(Resistant) <L_RESISTANT_*>".
+                const char* resKey = critResistant ? ResistantDebuffLczKey(cid) : nullptr;
+                if (resKey) {
+                    std::string rawTag  = CallLczRaw("L_INSPECT_RESISTANT");
+                    std::string rawDesc = CallLczRaw(resKey);
+                    char cleanTag[128] = {0}, cleanDesc[1024] = {0};
+                    if (!rawTag.empty())  CleanTextForSpeech(SubstitutePlaceholders(rawTag.c_str()), cleanTag, sizeof(cleanTag));
+                    if (!rawDesc.empty()) CleanTextForSpeech(SubstitutePlaceholders(rawDesc.c_str()), cleanDesc, sizeof(cleanDesc));
+                    if (cleanTag[0] && cleanDesc[0]) cdesc = std::string(cleanTag) + " " + cleanDesc;
+                    else if (cleanDesc[0])           cdesc = cleanDesc;
+                }
+                if (cdesc.empty()) {
+                    cdesc = CallInvItemScript(g_fn_scr_ConditionDesc, cidRv);
+                }
 
                 bool hasInst = false; int dur = 0, stacks = 0;
                 findConditionInfo(cid, hasInst, dur, stacks);
