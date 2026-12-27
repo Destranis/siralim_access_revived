@@ -15937,7 +15937,7 @@ enum NavAction {
     NAV_CAT_NEXT,       // Ctrl+]
     NAV_CAT_PREV,       // Ctrl+[
     NAV_UNEXPLORED,     // - (closest POI in current category, starts navigation)
-    NAV_CANCEL,         // Escape (stop beacon/guidance)
+    NAV_CANCEL,         // Backspace (stop beacon/guidance)
     NAV_CREATURE_STATS, // = (read party creature stats)
     NAV_REALM_EFFECTS,  // Ctrl+= (read active temporary realm effects)
     NAV_POI_INFO,       // \ (backslash) — re-announce active POI info + facing direction
@@ -15966,14 +15966,14 @@ static NavAction ProcessInputKeys() {
     bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
 
     // Read physical key states (each VK only once to avoid edge-detection issues)
-    int vkeys[] = { VK_OEM_4, VK_OEM_6, VK_OEM_MINUS, VK_ESCAPE, VK_OEM_PLUS, VK_OEM_5, VK_F12, VK_OEM_7, VK_OEM_1, VK_F1 };
+    int vkeys[] = { VK_OEM_4, VK_OEM_6, VK_OEM_MINUS, VK_BACK, VK_OEM_PLUS, VK_OEM_5, VK_F12, VK_OEM_7, VK_OEM_1, VK_F1 };
     bool justPressed[10] = {};
     for (int i = 0; i < 10; i++) {
         bool curDown = (GetAsyncKeyState(vkeys[i]) & 0x8000) != 0;
         justPressed[i] = curDown && !g_keyPrev[vkeys[i]];
         g_keyPrev[vkeys[i]] = curDown;
     }
-    // vkeys[0]=[, vkeys[1]=], vkeys[2]=-, vkeys[3]=Escape, vkeys[4]==, vkeys[5]=\, vkeys[6]=F12, vkeys[7]=', vkeys[8]=;, vkeys[9]=F1
+    // vkeys[0]=[, vkeys[1]=], vkeys[2]=-, vkeys[3]=Backspace, vkeys[4]==, vkeys[5]=\, vkeys[6]=F12, vkeys[7]=', vkeys[8]=;, vkeys[9]=F1
 
     // Check Ctrl combos first (higher priority)
     if (ctrlDown) {
@@ -16000,9 +16000,9 @@ static NavAction ProcessInputKeys() {
         } else if (justPressed[2] && g_frameCount - g_keyLastFrame[VK_OEM_MINUS] >= KEY_DEBOUNCE_FRAMES) {
             g_keyLastFrame[VK_OEM_MINUS] = g_frameCount;
             action = NAV_UNEXPLORED;  // - : navigate to the closest POI in the current category
-        } else if (justPressed[3] && g_frameCount - g_keyLastFrame[VK_ESCAPE] >= KEY_DEBOUNCE_FRAMES) {
-            g_keyLastFrame[VK_ESCAPE] = g_frameCount;
-            action = NAV_CANCEL;      // Escape
+        } else if (justPressed[3] && g_frameCount - g_keyLastFrame[VK_BACK] >= KEY_DEBOUNCE_FRAMES) {
+            g_keyLastFrame[VK_BACK] = g_frameCount;
+            action = NAV_CANCEL;      // Backspace (Escape stays free for the game menu)
         } else if (justPressed[4] && g_frameCount - g_keyLastFrame[VK_OEM_PLUS] >= KEY_DEBOUNCE_FRAMES) {
             g_keyLastFrame[VK_OEM_PLUS] = g_frameCount;
             action = NAV_CREATURE_STATS; // =
@@ -16501,7 +16501,8 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
                 if (!uiOpen) { g_navSel = -1; CyclePOI(self, other, +1); }
                 break;
             case NAV_CANCEL:
-                if (g_beaconActive || g_guideActive || g_pathGuidanceActive) {
+                // Backspace also deletes characters in text inputs (naming), so ignore it there.
+                if (!InputWidgetAlive() && (g_beaconActive || g_guideActive || g_pathGuidanceActive)) {
                     StopGuide();
                     g_pathGuidanceActive = false;
                     SpeakText(Tr(MSTR_POI_NAV_CANCELLED));

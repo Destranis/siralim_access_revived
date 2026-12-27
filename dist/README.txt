@@ -65,7 +65,7 @@ Navigation and Exploration (active during overworld/dungeon movement):
 - Ctrl + Left bracket (Ctrl+[): Previous category filter
 - Backslash (\): Re-announce the current point of interest, its
   distance and direction, and which way you are facing
-- Escape: Stop navigation
+- Backspace: Stop navigation (Escape opens the game menu as usual)
 
 While navigating, the beacon beeps until you arrive: stereo panning
 tells you east or west (left = west, right = east), pitch tells you
