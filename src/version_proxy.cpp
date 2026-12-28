@@ -2595,6 +2595,27 @@ static bool GlobalExists(const char* name) {
     return (r.kind == KIND_BOOL || r.kind == KIND_REAL) && (r.val != 0.0 || r.i32 != 0);
 }
 
+// Instance ids of the current quests (obj_quest) from global.quests, without completed ones.
+static std::vector<double> ReadActiveQuestInstances(CInstance* self, CInstance* other) {
+    std::vector<double> ids;
+    if (!g_fn_variable_global_get || !GlobalExists("quests")) return ids;
+    RefString ref; RValue arg; MakeStringRValue(&arg, &ref, "quests");
+    RValue arr; memset(&arr, 0, sizeof(arr));
+    g_fn_variable_global_get(arr, self, other, 1, &arg);
+    if (arr.kind != KIND_ARRAY) return ids;
+    int len = GetArrayLength(arr, 64);
+    for (int i = 0; i < len; i++) {
+        RValue el;
+        if (!ReadArrayElement(arr, i, el)) break;
+        double id = RValueToDouble(el);
+        if (id <= 100000.0) continue; // skip slot 0 count or empty slots
+        bool dup = false;
+        for (double prev : ids) if (prev == id) { dup = true; break; }
+        if (!dup) ids.push_back(id);
+    }
+    return ids;
+}
+
 static double ReadGlobalReal(const char* name, double fallback) {
     if (!g_fn_variable_global_get || !GlobalExists(name)) return fallback;
     RefString ref; RValue arg; MakeStringRValue(&arg, &ref, name);
@@ -17108,24 +17129,7 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
                 // global.quests = Current Quests, global.quests_completed = Completed Quests).
                 // Iterating raw obj_quest instances would include every completed tutorial quest forever.
                 std::string summary;
-                std::vector<double> activeQIds;
-                if (g_fn_variable_global_get && GlobalExists("quests")) {
-                    RefString qRef; RValue qArg; MakeStringRValue(&qArg, &qRef, "quests");
-                    RValue qArr; memset(&qArr, 0, sizeof(qArr));
-                    g_fn_variable_global_get(qArr, self, other, 1, &qArg);
-                    if (qArr.kind == KIND_ARRAY) {
-                        int qlen = GetArrayLength(qArr, 64);
-                        for (int qi = 0; qi < qlen; qi++) {
-                            RValue el;
-                            if (!ReadArrayElement(qArr, qi, el)) break;
-                            double qid = RValueToDouble(el);
-                            if (qid <= 100000.0) continue; // skip slot 0 count or empty slots
-                            bool dup = false;
-                            for (double prev : activeQIds) if (prev == qid) { dup = true; break; }
-                            if (!dup) activeQIds.push_back(qid);
-                        }
-                    }
-                }
+                std::vector<double> activeQIds = ReadActiveQuestInstances(self, other);
                 std::vector<std::string> entries;
                 for (double qInstId : activeQIds) {
                     const char* qn = ReadInstanceString(self, other, qInstId, "name");
@@ -17263,6 +17267,7 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
                 // if (g_poisScanned && g_poiCount > 0 && !g_beaconActive) UpdatePOIAudio(...);
 
                 // Update the audio beacon + wall-avoiding spoken step guidance toward the target
+                TrackMovingTarget(self, other);
                 if (g_beaconActive) {
                     UpdateBeacon(g_playerX, g_playerY, g_beaconTargetX, g_beaconTargetY);
                 }
@@ -17295,6 +17300,7 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
             g_objIdx_player >= 0 && (g_frameCount - g_probeFrame) % 90 == 0) {
             ScanPOIs(self, other);
             PrunDeadPOIs(self, other);
+            FollowActivePOI();
         }
 
         // --- A. Every frame: read state and menuSelected on the active menu object ---
@@ -18200,24 +18206,7 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
         // (g_knownQuestNames) that is NEVER wiped on battle or room transitions.
         if (g_objIdx_quest >= 0 && !g_inBattle && (g_frameCount - g_lastQuestPollFrame) >= 120) {
             g_lastQuestPollFrame = g_frameCount;
-            std::vector<double> activeQIds;
-            if (g_fn_variable_global_get && GlobalExists("quests")) {
-                RefString qRef; RValue qArg; MakeStringRValue(&qArg, &qRef, "quests");
-                RValue qArr; memset(&qArr, 0, sizeof(qArr));
-                g_fn_variable_global_get(qArr, self, other, 1, &qArg);
-                if (qArr.kind == KIND_ARRAY) {
-                    int qlen = GetArrayLength(qArr, 64);
-                    for (int qi = 0; qi < qlen; qi++) {
-                        RValue el;
-                        if (!ReadArrayElement(qArr, qi, el)) break;
-                        double qid = RValueToDouble(el);
-                        if (qid <= 100000.0) continue;
-                        bool dup = false;
-                        for (double prev : activeQIds) if (prev == qid) { dup = true; break; }
-                        if (!dup) activeQIds.push_back(qid);
-                    }
-                }
-            }
+            std::vector<double> activeQIds = ReadActiveQuestInstances(self, other);
 
             std::vector<std::string> liveEntries;
             for (double qInstId : activeQIds) {

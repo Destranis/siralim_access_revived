@@ -338,6 +338,7 @@ enum POICategory {
     CAT_PORTAL,
     CAT_BREAKABLE,
     CAT_OBJECT,
+    CAT_QUEST,      // objects listed only while a quest needs them; as a filter: every quest target
     CAT_COUNT
 };
 
@@ -347,7 +348,8 @@ static const char* g_categoryNames[CAT_COUNT] = {
     "Shrines",
     "Exits",
     "Breakables",
-    "Objects"
+    "Objects",
+    "Quest targets"
 };
 
 // ============================================================
@@ -356,6 +358,7 @@ static const char* g_categoryNames[CAT_COUNT] = {
 // (chests, shrines, portals, realm NPCs like Nomads, realm objects like Firewood, breakables).
 // ============================================================
 #include "realm_objects.h"
+#include "quest_targets.h"
 
 // Dynamically discovered portal/warp object types (obj_*portal*, obj_*_warp)
 // Catches any portal/warp not already listed in realm_objects.h automatically.
@@ -397,6 +400,7 @@ struct POIEntry {
     POICategory category;
     bool hasFixedStand;      // true for virtual interact spots with exact stand pos + face (e.g. Menagerie stalls)
     int  fixedStandFace;     // obj_player.dir (0=south, 2=north, 4=east, 6=west), -1 if none
+    int  questId;            // active quest this entry is a target of, or QUEST_NONE
 };
 
 #define MAX_POIS 256
@@ -407,6 +411,7 @@ static int g_poiCount = 0;
 static int g_currentCategory = 0;
 static int g_categorySelIdx[CAT_COUNT] = {};  // current selection index per category
 static int g_activePOI = -1;                  // index into g_pois
+static double g_activePOIInst = -1;           // instance id of g_activePOI (indices shift on rescan)
 static bool g_poisScanned = false;
 
 // ------------------------------------------------------------
@@ -665,6 +670,8 @@ static bool IsDynamicPortalObjName(const char* objName) {
 }
 
 static void ResolvePOIObjIndex(const char* objName, int objIdx) {
+    ResolveQuestObjIndex(objName, objIdx);
+
     // Check static (non-NPC) POI definitions
     for (int i = 0; i < NUM_STATIC_POI_DEFS; i++) {
         if (strcmp(objName, g_staticPoiDefs[i].objName) == 0) {
@@ -743,6 +750,58 @@ static int ComputeDistanceTiles(double fromX, double fromY, double toX, double t
     double dy = toY - fromY;
     double dist = sqrt(dx * dx + dy * dy);
     return (int)(dist / g_cellSize + 0.5);
+}
+
+// ============================================================
+// Active quests and the instances they need
+// ============================================================
+
+#define MAX_ACTIVE_QUESTS 64
+static int g_activeQuestIds[MAX_ACTIVE_QUESTS];
+static std::string g_activeQuestNames[MAX_ACTIVE_QUESTS];
+static int g_activeQuestCount = 0;
+
+static void RefreshActiveQuests(CInstance* self, CInstance* other) {
+    g_activeQuestCount = 0;
+    for (double inst : ReadActiveQuestInstances(self, other)) {
+        if (g_activeQuestCount >= MAX_ACTIVE_QUESTS) break;
+        int qid = (int)ReadInstanceReal(self, other, inst, "qid", QUEST_NONE);
+        double progress = ReadInstanceReal(self, other, inst, "item_min", 0);
+        double needed = ReadInstanceReal(self, other, inst, "item_max", 0);
+        if (!QuestNeedsTargets(qid, progress, needed)) continue;
+        const char* name = ReadInstanceString(self, other, inst, "name");
+        g_activeQuestIds[g_activeQuestCount] = qid;
+        g_activeQuestNames[g_activeQuestCount] = name ? name : "";
+        g_activeQuestCount++;
+    }
+}
+
+static const char* ActiveQuestName(int questId) {
+    for (int i = 0; i < g_activeQuestCount; i++) {
+        if (g_activeQuestIds[i] == questId) return g_activeQuestNames[i].c_str();
+    }
+    return "";
+}
+
+static int FindQuestForInstance(CInstance* self, CInstance* other, double instId, int objIdx, int did) {
+    if (g_activeQuestCount == 0) return QUEST_NONE;
+    if (did > 0 && (did != QUEST_DID_EVERETT || (int)ReadInstanceReal(self, other, instId, "param2", -1) == 0)) {
+        int questId = FindQuestForDecoration(did, g_activeQuestIds, g_activeQuestCount);
+        if (questId != QUEST_NONE) return questId;
+    }
+    return FindQuestForObject(objIdx, g_activeQuestIds, g_activeQuestCount, [&](QuestTargetNeed need) {
+        switch (need) {
+            case QT_CURSED:   return ReadInstanceReal(self, other, instId, "cursed", 0) > 0;
+            case QT_GUARDIAN: return ReadInstanceReal(self, other, instId, "guardian", 0) > 0;
+            case QT_INVADER:  return ReadInstanceReal(self, other, instId, "invader", 0) > 0;
+            case QT_NEMESIS:  return ReadInstanceReal(self, other, instId, "nemesis", -1) > -0.5; // -1 = ordinary enemy
+            case QT_UNLIT:
+                return ((int)ReadInstanceReal(self, other, instId, "sprite_index", 0) & 0xFFFFFF) != SPRITE_MISCFIRE_LIT;
+            case QT_VALVE_OFF: return ReadInstanceReal(self, other, instId, "on", 0) < 0.5;
+            default:
+                return (int)ReadInstanceReal(self, other, instId, "btype", 0) == QuestBossType(need);
+        }
+    });
 }
 
 // ============================================================
@@ -832,6 +891,7 @@ static void AddPOI(CInstance* self, CInstance* other, double instId, int objIdx,
     poi.category = cat;
     poi.hasFixedStand = false;
     poi.fixedStandFace = -1;
+    poi.questId = FindQuestForInstance(self, other, instId, objIdx, did);
 
     // Read live GameMaker bbox to capture multi-tile solid footprints (1x2 Wardrobe/Mailbox/Shrine,
     // 2x2 Tome of Credits/Teleportation Shrine/Summoning Brazier/Portals, 4x4 Blacksmith/Enchanter/Guilds,
@@ -921,6 +981,7 @@ static void AddMenagerieCreaturePOIs(int menObjIdx, double menX, double menY) {
         poi.category = CAT_NPC;
         poi.hasFixedStand = true;
         poi.fixedStandFace = stall.faceDir;
+        poi.questId = QUEST_NONE;
 
         strncpy(poi.name, cname.c_str(), sizeof(poi.name) - 1);
         poi.name[sizeof(poi.name) - 1] = '\0';
@@ -928,6 +989,40 @@ static void AddMenagerieCreaturePOIs(int menObjIdx, double menX, double menY) {
         poi.canonicalName[sizeof(poi.canonicalName) - 1] = '\0';
 
         g_poiCount++;
+    }
+}
+
+// Add the objects that only matter to an active quest (enemies, plants, shells, ...).
+static void AddQuestOnlyPOIs(CInstance* self, CInstance* other) {
+    if (g_activeQuestCount == 0) return;
+    for (int d = 0; d < NUM_QUEST_ONLY_OBJ_DEFS && g_poiCount < MAX_POIS; d++) {
+        const QuestOnlyObjDef& def = g_questOnlyObjDefs[d];
+        if (FindQuestForObject(def.objIndex, g_activeQuestIds, g_activeQuestCount,
+                               [](QuestTargetNeed) { return true; }) == QUEST_NONE) continue;
+
+        RValue argObj;
+        MakeRealRValue(&argObj, (double)def.objIndex);
+        RValue r;
+        memset(&r, 0, sizeof(r));
+        g_fn_instance_number(r, self, other, 1, &argObj);
+        int count = (int)RValueToDouble(r);
+
+        for (int i = 0; i < count && g_poiCount < MAX_POIS; i++) {
+            RValue findArgs[2];
+            MakeRealRValue(&findArgs[0], (double)def.objIndex);
+            MakeRealRValue(&findArgs[1], (double)i);
+            RValue instR;
+            memset(&instR, 0, sizeof(instR));
+            g_fn_instance_find(instR, self, other, 2, findArgs);
+            double instId = RValueToDouble(instR);
+            if (instId <= 0) continue;
+            if (ReadInstanceReal(self, other, instId, "used", 0) > 0) continue;
+            if (FindQuestForInstance(self, other, instId, def.objIndex, 0) == QUEST_NONE) continue;
+
+            const char* leader = ReadInstanceString(self, other, instId, "leadername"); // obj_enemy only
+            std::string name = (leader && leader[0]) ? leader : def.displayName;
+            AddPOI(self, other, instId, def.objIndex, CAT_QUEST, name.c_str());
+        }
     }
 }
 
@@ -941,6 +1036,10 @@ static void ScanPOIs(CInstance* self, CInstance* other) {
     // (ambient audio + freshness), and wiping the selection each second would
     // break the backslash "re-announce active POI" readout. Selection is reset
     // only on room change (ResetPOIs) and on filter change (CycleCategory).
+
+    // 0. Quest-only objects first, so a crowded realm cannot push them past MAX_POIS
+    RefreshActiveQuests(self, other);
+    AddQuestOnlyPOIs(self, other);
 
     // 1. Scan dynamically discovered NPC types (each has its own clean name)
     for (int n = 0; n < g_npcTypeCount && g_poiCount < MAX_POIS; n++) {
@@ -1078,6 +1177,13 @@ static void ScanPOIs(CInstance* self, CInstance* other) {
             DebugLog("  %s: %d", g_categoryNames[c], catCount);
         }
     }
+    for (int q = 0; q < g_activeQuestCount; q++) {
+        int targets = 0;
+        for (int p = 0; p < g_poiCount; p++) {
+            if (g_pois[p].questId == g_activeQuestIds[q]) targets++;
+        }
+        DebugLog("  Quest %d \"%s\": %d targets", g_activeQuestIds[q], g_activeQuestNames[q].c_str(), targets);
+    }
     // Log individual NPC names for debugging
     for (int p = 0; p < g_poiCount; p++) {
         if (g_pois[p].category == CAT_NPC) {
@@ -1148,9 +1254,15 @@ static void PrunDeadPOIs(CInstance* self, CInstance* other) {
 // Unified list + straight-line guidance
 // ------------------------------------------------------------
 
-// Filter ring for Ctrl+[ ]: All, then categories in a useful order (Exits first).
-static const int g_filterOrder[] = { -1, CAT_PORTAL, CAT_NPC, CAT_CHEST, CAT_SHRINE, CAT_OBJECT, CAT_BREAKABLE };
-#define NUM_FILTERS 7
+// Filter ring for Ctrl+[ ]: All, then categories in a useful order (Quest targets and Exits first).
+static const int g_filterOrder[] = { -1, CAT_QUEST, CAT_PORTAL, CAT_NPC, CAT_CHEST, CAT_SHRINE, CAT_OBJECT, CAT_BREAKABLE };
+#define NUM_FILTERS 8
+
+static bool PassesFilter(const POIEntry& p, int filter) {
+    if (filter < 0) return true;
+    if (filter == CAT_QUEST) return p.questId != QUEST_NONE;
+    return p.category == filter;
+}
 
 static const char* FilterName(int filter) {
     return TrCategoryName(filter);
@@ -1167,7 +1279,7 @@ static double PoiDistSq(const POIEntry& p) {
 static void BuildNavList() {
     g_navListCount = 0;
     for (int i = 0; i < g_poiCount; i++) {
-        if (g_navFilter >= 0 && g_pois[i].category != g_navFilter) continue;
+        if (!PassesFilter(g_pois[i], g_navFilter)) continue;
         if (g_navListCount < MAX_POIS) g_navList[g_navListCount++] = i;
     }
     // Insertion sort by distance (N is small — at most MAX_POIS).
@@ -1334,6 +1446,7 @@ static const char* TargetPOI(CInstance* self, CInstance* other, int poiIdx) {
     if (poiIdx < 0 || poiIdx >= g_poiCount) return "";
     g_activePOI = poiIdx;
     POIEntry& poi = g_pois[poiIdx];
+    g_activePOIInst = poi.instanceId;
     double targetX = poi.x, targetY = poi.y;
     int face = -1;
     bool stand = false;
@@ -1357,6 +1470,57 @@ static const char* TargetPOI(CInstance* self, CInstance* other, int poiIdx) {
     return d;
 }
 
+// After a background rescan: keep g_activePOI on the same instance, and drop it when the scan no longer
+// lists that instance (collected, defeated, quest finished).
+static void FollowActivePOI() {
+    // An empty scan is the battle room, entered before g_inBattle is set: the target is still there after it.
+    if (g_activePOI < 0 || g_poiCount == 0) return;
+    for (int i = 0; i < g_poiCount; i++) {
+        if (g_pois[i].instanceId == g_activePOIInst) { g_activePOI = i; return; }
+    }
+    g_activePOI = -1;
+    StopGuide();
+}
+
+// Called before every beacon update: some quest targets walk (enemies, the young Fae), so the beacon
+// must aim at, and announce arrival at, their live position.
+static void TrackMovingTarget(CInstance* self, CInstance* other) {
+    if (!g_beaconActive && !g_guideActive) return;
+    if (g_beaconStandPoint || g_activePOI < 0 || g_activePOI >= g_poiCount) return;
+    POIEntry& poi = g_pois[g_activePOI];
+    if (poi.instanceId != g_activePOIInst || poi.questId == QUEST_NONE) return;
+    double x = ReadInstanceReal(self, other, poi.instanceId, "x", poi.x);
+    double y = ReadInstanceReal(self, other, poi.instanceId, "y", poi.y);
+    if (x == 0 && y == 0) return;
+    double dx = x - g_beaconTargetX, dy = y - g_beaconTargetY;
+    if (fabs(dx) < 1.0 && fabs(dy) < 1.0) return;
+    if (WorldToTileCoord(x) != WorldToTileCoord(g_beaconTargetX) ||
+        WorldToTileCoord(y) != WorldToTileCoord(g_beaconTargetY)) {
+        g_guideLastTileX = -999;    // UpdateGuide recomputes the path and speaks a changed direction
+        g_guideLastTileY = -999;
+    }
+    g_beaconTargetX = x;
+    g_beaconTargetY = y;
+    g_beaconMinX += dx;
+    g_beaconMinY += dy;
+    g_beaconMaxX += dx;
+    g_beaconMaxY += dy;
+    poi.minX += x - poi.x;
+    poi.maxX += x - poi.x;
+    poi.minY += y - poi.y;
+    poi.maxY += y - poi.y;
+    poi.x = x;
+    poi.y = y;
+}
+
+// True when the listed quest targets belong to more than one quest.
+static bool NavListHasSeveralQuests() {
+    for (int i = 1; i < g_navListCount; i++) {
+        if (g_pois[g_navList[i]].questId != g_pois[g_navList[0]].questId) return true;
+    }
+    return false;
+}
+
 // [ ] — browse the unified distance-sorted list. Re-scans live every press so
 // the list is never stale; each landing arms wall-avoiding speech + audio guidance.
 static void CyclePOI(CInstance* self, CInstance* other, int direction) {
@@ -1370,6 +1534,7 @@ static void CyclePOI(CInstance* self, CInstance* other, int direction) {
         SpeakText(emptyMsg.c_str());
         g_navSel = -1;
         g_activePOI = -1;
+        StopGuide();    // the old target may have left the list with its finished quest
         return;
     }
 
@@ -1407,7 +1572,12 @@ static void CyclePOI(CInstance* self, CInstance* other, int direction) {
                  TrDir(dir) + ", " + std::to_string(distTiles) + " " + tileWord + ", " +
                  posStr + routeHint;
     } else {
-        poiMsg = std::string(poi.name) + ", " + TrDir(dir) + ", " +
+        std::string quest;
+        if (g_navFilter == CAT_QUEST && NavListHasSeveralQuests()) {
+            const char* questName = ActiveQuestName(poi.questId);
+            if (questName[0]) quest = std::string(", ") + questName;
+        }
+        poiMsg = std::string(poi.name) + quest + ", " + TrDir(dir) + ", " +
                  std::to_string(distTiles) + " " + tileWord + ", " + posStr + routeHint;
     }
     SpeakText(poiMsg.c_str());
@@ -1428,7 +1598,7 @@ static void CycleCategory(int direction) {
 
     int count = 0;
     for (int i = 0; i < g_poiCount; i++) {
-        if (g_navFilter < 0 || g_pois[i].category == g_navFilter) count++;
+        if (PassesFilter(g_pois[i], g_navFilter)) count++;
     }
 
     std::string catMsg = TrFmt(MSTR_POI_CAT_COUNT, FilterName(g_navFilter), std::to_string(count));
