@@ -4,7 +4,7 @@ name: Telegram notifications
 # Needs two repository secrets (Settings > Secrets and variables > Actions):
 #   TELEGRAM_BOT_TOKEN  the token @BotFather gives for the bot
 #   TELEGRAM_CHAT_ID    the chat (person, group or channel) that receives the messages
-# Without them the job does nothing.
+# Without them the job does nothing. The bot is t.me/siralimtrackerbot.
 #
 # Safety: event text (titles, commit messages, comments) is read from the event JSON with jq and
 # passed to curl as data, never pasted into the script, and no code from the repository or from
