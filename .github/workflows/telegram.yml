@@ -1,0 +1,112 @@
+name: Telegram notifications
+
+# Sends a short plain-text Telegram message for each repository event below.
+# Needs two repository secrets (Settings > Secrets and variables > Actions):
+#   TELEGRAM_BOT_TOKEN  the token @BotFather gives for the bot
+#   TELEGRAM_CHAT_ID    the chat (person, group or channel) that receives the messages
+# Without them the job does nothing.
+#
+# Safety: event text (titles, commit messages, comments) is read from the event JSON with jq and
+# passed to curl as data, never pasted into the script, and no code from the repository or from
+# a pull request is checked out or run. That is what makes pull_request_target safe here.
+on:
+  push:
+    branches: ['**']
+  pull_request_target:
+    types: [opened, reopened, closed, ready_for_review]
+  issues:
+    types: [opened, closed, reopened]
+  issue_comment:
+    types: [created]
+  release:
+    types: [published]
+  # Releases made by "Build release" use the workflow token, which does not trigger the release
+  # event above, so the finished build is reported instead (success with the link, or failure).
+  workflow_run:
+    workflows: ['Build release']
+    types: [completed]
+  watch:
+    types: [started]
+  fork:
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send Telegram message
+        env:
+          TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ -z "$TOKEN" ] || [ -z "$CHAT" ]; then
+            echo "Telegram secrets are not set, skipping."
+            exit 0
+          fi
+          e="$GITHUB_EVENT_PATH"
+          j() { jq -r "$1 // empty" "$e"; }
+          repo=$(j .repository.name)
+          who=$(j .sender.login)
+
+          case "$EVENT" in
+            push)
+              count=$(jq '.commits | length' "$e")
+              [ "$count" -eq 0 ] && exit 0
+              branch=$(j .ref | sed 's|^refs/heads/||')
+              list=$(jq -r '.commits[-10:][] | "- " + (.message | split("\n")[0]) + " (" + .author.name + ")"' "$e")
+              msg="$who pushed $count commit(s) to $repo, branch $branch:
+          $list
+          $(j .compare)"
+              ;;
+            pull_request_target)
+              action=$(j .action)
+              if [ "$action" = closed ]; then
+                [ "$(j .pull_request.merged)" = true ] && action=merged || action="closed without merging"
+              fi
+              msg="Pull request #$(j .pull_request.number) $action by $who: $(j .pull_request.title)
+          $(j .pull_request.html_url)"
+              ;;
+            issues)
+              msg="Issue #$(j .issue.number) $(j .action) by $who: $(j .issue.title)
+          $(j .issue.html_url)"
+              ;;
+            issue_comment)
+              kind=Issue; [ -n "$(j .issue.pull_request.url)" ] && kind="Pull request"
+              body=$(j .comment.body | head -c 600)
+              msg="$who commented on $kind #$(j .issue.number), $(j .issue.title):
+          $body
+          $(j .comment.html_url)"
+              ;;
+            release)
+              msg="Release published: $(j .release.name)
+          $(j .release.html_url)"
+              ;;
+            workflow_run)
+              tag=$(j .workflow_run.head_branch)
+              if [ "$(j .workflow_run.conclusion)" = success ]; then
+                msg="Release $tag is built and published.
+          https://github.com/$GITHUB_REPOSITORY/releases/tag/$tag"
+              else
+                msg="Release build for $tag ended with: $(j .workflow_run.conclusion)
+          $(j .workflow_run.html_url)"
+              fi
+              ;;
+            watch)
+              msg="$who starred $repo. Stars: $(j .repository.stargazers_count)"
+              ;;
+            fork)
+              msg="$who forked $repo: $(j .forkee.html_url)"
+              ;;
+            *)
+              msg="$EVENT in $repo by $who"
+              ;;
+          esac
+
+          # Lines above are indented for YAML; drop that indentation from the message.
+          msg=$(printf '%s\n' "$msg" | sed 's/^          //')
+          curl -sS --fail-with-body -o /dev/null "https://api.telegram.org/bot$TOKEN/sendMessage" \
+            --data-urlencode "chat_id=$CHAT" \
+            --data-urlencode "text=$msg" \
+            --data-urlencode "disable_web_page_preview=true"
