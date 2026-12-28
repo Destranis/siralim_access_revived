@@ -101,6 +101,11 @@ enum ModAction {
     MOD_ACT_QUEST_INFO,        // ' — Read Current Quest
     MOD_ACT_TUTORIAL_RECALL,   // Ctrl+' — Re-read Last Tutorial
     MOD_ACT_MENU_INFO,         // ; — Read Active Menu Info
+    MOD_ACT_DETAIL_1,          // Ctrl+1 — Detail section 1 (Description or Identity)
+    MOD_ACT_DETAIL_2,          // Ctrl+2 — Detail section 2 (Quantity or Traits)
+    MOD_ACT_DETAIL_3,          // Ctrl+3 — Detail section 3 (Cost or Stats)
+    MOD_ACT_DETAIL_4,          // Ctrl+4 — Detail section 4 (Name or Extra info)
+    MOD_ACT_DETAIL_LIST,       // Ctrl+0 — List available detail sections on screen
     MOD_ACT_DEBUG_TOGGLE,      // F12 — Toggle Debug Logging
     MOD_ACT_COUNT
 };
@@ -142,6 +147,11 @@ static inline const char* ModActionIniKey(ModAction act) {
         case MOD_ACT_QUEST_INFO:      return "quest_info";
         case MOD_ACT_TUTORIAL_RECALL: return "tutorial_recall";
         case MOD_ACT_MENU_INFO:       return "menu_info";
+        case MOD_ACT_DETAIL_1:        return "detail_section_1";
+        case MOD_ACT_DETAIL_2:        return "detail_section_2";
+        case MOD_ACT_DETAIL_3:        return "detail_section_3";
+        case MOD_ACT_DETAIL_4:        return "detail_section_4";
+        case MOD_ACT_DETAIL_LIST:     return "detail_section_list";
         case MOD_ACT_DEBUG_TOGGLE:    return "debug_toggle";
         default:                      return "";
     }
@@ -163,6 +173,11 @@ static inline ModStrId ModActionNameId(ModAction act) {
         case MOD_ACT_QUEST_INFO:      return MSTR_ACT_QUEST_INFO;
         case MOD_ACT_TUTORIAL_RECALL: return MSTR_ACT_TUTORIAL_RECALL;
         case MOD_ACT_MENU_INFO:       return MSTR_ACT_MENU_INFO;
+        case MOD_ACT_DETAIL_1:        return MSTR_ACT_DETAIL_1;
+        case MOD_ACT_DETAIL_2:        return MSTR_ACT_DETAIL_2;
+        case MOD_ACT_DETAIL_3:        return MSTR_ACT_DETAIL_3;
+        case MOD_ACT_DETAIL_4:        return MSTR_ACT_DETAIL_4;
+        case MOD_ACT_DETAIL_LIST:     return MSTR_ACT_DETAIL_LIST;
         case MOD_ACT_DEBUG_TOGGLE:    return MSTR_ACT_DEBUG_TOGGLE;
         default:                      return MSTR_ACT_MENU;
     }
@@ -184,6 +199,11 @@ static inline KeyBinding DefaultKeyBinding(ModAction act) {
         case MOD_ACT_QUEST_INFO:      return { VK_OEM_7,     false, false, false }; // '
         case MOD_ACT_TUTORIAL_RECALL: return { VK_OEM_7,     true,  false, false }; // Ctrl+'
         case MOD_ACT_MENU_INFO:       return { VK_OEM_1,     false, false, false }; // ;
+        case MOD_ACT_DETAIL_1:        return { '1',          true,  false, false }; // Ctrl+1
+        case MOD_ACT_DETAIL_2:        return { '2',          true,  false, false }; // Ctrl+2
+        case MOD_ACT_DETAIL_3:        return { '3',          true,  false, false }; // Ctrl+3
+        case MOD_ACT_DETAIL_4:        return { '4',          true,  false, false }; // Ctrl+4
+        case MOD_ACT_DETAIL_LIST:     return { '0',          true,  false, false }; // Ctrl+0
         case MOD_ACT_DEBUG_TOGGLE:    return { VK_F12,       false, false, false };
         default:                      return {};
     }
@@ -249,7 +269,7 @@ static inline int IniTokenToVk(const std::string& tok) {
         }
         return true;
     };
-    if (eq("None") || eq("Unbound") || eq("0")) return 0;
+    if (eq("None") || eq("Unbound")) return 0;
     if (tok.size() == 1) {
         char c = tok[0];
         if (c >= 'a' && c <= 'z') return (int)(c - 'a' + 'A');

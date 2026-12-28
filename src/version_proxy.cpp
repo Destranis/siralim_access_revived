@@ -15531,6 +15531,856 @@ static void RegisterListScreens(nav::ScreenManager& mgr) {
     RegisterListScreen(mgr, &g_critSheetScreen);
 }
 
+// ============================================================
+// On-Demand Detail Sections (Ctrl+1..4, Ctrl+0 — rebindable)
+// Reads live game state for the currently focused screen on the main thread.
+// Does not alter normal arrowing readouts.
+// ============================================================
+
+static DetailSections BuildCreatureDetailSections(double critInst, double inspectInstId = -1.0) {
+    DetailSections ds;
+    if (critInst <= 100000.0) return ds;
+
+    auto sget = [&](double id, const char* k) -> std::string {
+        if (id <= 0 || !InstanceVarExists(g_savedSelf, g_savedOther, id, k)) return std::string();
+        const char* s = ReadInstanceString(g_savedSelf, g_savedOther, id, k);
+        if (!s || !s[0]) return std::string();
+        char cleaned[512]; CleanTextForSpeech(s, cleaned, sizeof(cleaned));
+        return std::string(cleaned);
+    };
+
+    // Slot 1: Identity (Name, Level, Class, Race, Personality, plus Battle HP when inspecting)
+    std::string name = sget(critInst, "nickname");
+    std::string base = sget(critInst, "name");
+    if (name.empty()) name = base;
+    else if (!base.empty() && name != base) name += " (" + base + ")";
+
+    int lvl = (int)ReadInstanceReal(g_savedSelf, g_savedOther, critInst, "level", -1);
+    if (lvl < 1) lvl = (int)ReadInstanceReal(g_savedSelf, g_savedOther, critInst, "lvl", -1);
+    if (lvl < 1 && InstanceVarExists(g_savedSelf, g_savedOther, critInst, "xp")) {
+        double xp = ReadInstanceReal(g_savedSelf, g_savedOther, critInst, "xp", -1);
+        if (xp >= 0) lvl = std::max(1, (int)floor(sqrt(xp / 20.0)));
+    }
+    std::string cls  = sget(critInst, "class");
+    if (!cls.empty()) {
+        int ci = ClassIndexFromName(cls.c_str());
+        if (ci >= 0) {
+            const char* loc = GetLocalizedClassName(ci);
+            if (loc && loc[0]) cls = loc;
+        }
+    }
+    std::string race = sget(critInst, "race");
+    std::string pers = ReadCreaturePersonalityText(critInst);
+
+    std::string idText;
+    if (!name.empty()) idText = name;
+    if (lvl >= 1)      idText += (idText.empty() ? "" : ", ") + std::string(Tr(MSTR_WORD_LEVEL)) + " " + std::to_string(lvl);
+    if (!cls.empty())  idText += (idText.empty() ? "" : ", ") + cls;
+    if (!race.empty()) idText += (idText.empty() ? "" : ", ") + race;
+    if (!pers.empty()) idText += (idText.empty() ? "" : ". ") + pers;
+    if (!idText.empty() && idText.back() != '.') idText += ".";
+
+    // Slot 2: Traits (Innate, Fused, Artifact, Bonus Artifact traits with descriptions)
+    std::string traitText;
+    int pid1 = (int)ReadInstanceReal(g_savedSelf, g_savedOther, critInst, "passive", -1);
+    int pid2 = (int)ReadInstanceReal(g_savedSelf, g_savedOther, critInst, "passive2", -1);
+    double artInst = ReadInstanceReal(g_savedSelf, g_savedOther, critInst, "item", -1);
+    int pidArt = (artInst > 100000.0)
+        ? (int)ReadInstanceReal(g_savedSelf, g_savedOther, artInst, "trait", -1) : -1;
+    std::vector<int> seenPids;
+    auto appendTrait = [&](const char* kind, int pid) {
+        if (pid <= 0) return;
+        for (int x : seenPids) if (x == pid) return;
+        std::string tn, td;
+        if (!ReadPassiveById(pid, tn, td)) return;
+        seenPids.push_back(pid);
+        if (!traitText.empty()) traitText += " ";
+        traitText += kind;
+        traitText += ": ";
+        if (!tn.empty()) traitText += tn;
+        if (!td.empty()) {
+            if (!tn.empty()) traitText += ": ";
+            traitText += td;
+        }
+        if (!traitText.empty() && traitText.back() != '.') traitText += ".";
+    };
+    appendTrait(Tr(MSTR_INNATE_TRAIT), pid1);
+    if (pid2 > 0) appendTrait(Tr(MSTR_FUSED_TRAIT), pid2);
+    if (pidArt > 0) appendTrait(Tr(MSTR_ARTIFACT_TRAIT), pidArt);
+    if (artInst > 100000.0 && InstanceVarExists(g_savedSelf, g_savedOther, artInst, "traits")) {
+        RValue tArr;
+        if (ReadInstanceArray(artInst, "traits", tArr) && tArr.kind == KIND_ARRAY) {
+            for (int k = 1; k <= 8; k++) {
+                RValue el;
+                if (!ReadArrayElement(tArr, k, el)) break;
+                int ep = (int)RValueToDouble(el);
+                if (ep > 0) appendTrait(Tr(MSTR_BONUS_TRAIT), ep);
+            }
+        }
+    }
+    if (traitText.empty()) traitText = Tr(MSTR_NO_TRAITS);
+
+    // Slot 3: Stats in one compact block
+    int hpCur = (inspectInstId > 0) ? (int)ReadInstanceReal(g_savedSelf, g_savedOther, critInst, "hp", -1) : -1;
+    int hp    = (int)ReadInstanceReal(g_savedSelf, g_savedOther, critInst, "hpmax", -1);
+    int atk   = (int)ReadInstanceReal(g_savedSelf, g_savedOther, critInst, "attack", -1);
+    int intel = (int)ReadInstanceReal(g_savedSelf, g_savedOther, critInst, "intelligence", -1);
+    int def   = (int)ReadInstanceReal(g_savedSelf, g_savedOther, critInst, "defense", -1);
+    int spd   = (int)ReadInstanceReal(g_savedSelf, g_savedOther, critInst, "realspeed", -1);
+    if (spd < 0) spd = (int)ReadInstanceReal(g_savedSelf, g_savedOther, critInst, "speed", -1);
+    std::string statsText;
+    if (hp >= 0 || atk >= 0 || intel >= 0 || def >= 0 || spd >= 0) {
+        if (hp >= 0) {
+            if (hpCur >= 0 && inspectInstId > 0)
+                statsText += std::string(Tr(MSTR_STAT_HEALTH)) + " " + std::to_string(hpCur) + " / " + std::to_string(hp);
+            else
+                statsText += std::string(Tr(MSTR_STAT_HEALTH)) + " " + std::to_string(hp);
+        }
+        if (atk >= 0)   { if (!statsText.empty()) statsText += ", "; statsText += std::string(Tr(MSTR_STAT_ATTACK)) + " " + std::to_string(atk); }
+        if (intel >= 0) { if (!statsText.empty()) statsText += ", "; statsText += std::string(Tr(MSTR_STAT_INTELLIGENCE)) + " " + std::to_string(intel); }
+        if (def >= 0)   { if (!statsText.empty()) statsText += ", "; statsText += std::string(Tr(MSTR_STAT_DEFENSE)) + " " + std::to_string(def); }
+        if (spd >= 0)   { if (!statsText.empty()) statsText += ", "; statsText += std::string(Tr(MSTR_STAT_SPEED)) + " " + std::to_string(spd); }
+        if (!statsText.empty()) statsText += ".";
+    }
+
+    // Slot 4: Extra info (Artifact, Spell Gems, and in Battle Inspect: Buffs/Debuffs/Minions)
+    std::string extraText;
+    if (artInst > 100000.0) {
+        std::string aname = ResolveItemInstanceName(artInst);
+        int atier = (int)ReadInstanceReal(g_savedSelf, g_savedOther, artInst, "tier", 0);
+        extraText = std::string(Tr(MSTR_WORD_ARTIFACT)) + ": " + (!aname.empty() ? aname : std::string(Tr(MSTR_WORD_EQUIPPED)));
+        if (atier >= 1) extraText += ", " + std::string(Tr(MSTR_TIER_WORD)) + " " + std::to_string(atier);
+        std::string astats = ReadArtifactStatsText(artInst);
+        if (!astats.empty()) extraText += ". " + astats;
+        if (!extraText.empty() && extraText.back() != '.') extraText += ".";
+    }
+    if (inspectInstId > 0) {
+        std::string buffs   = FormatInspectConditionsPage(inspectInstId, critInst, "buffs",   Tr(MSTR_BUFFS_WORD),   1, false);
+        std::string debuffs = FormatInspectConditionsPage(inspectInstId, critInst, "debuffs", Tr(MSTR_DEBUFFS_WORD), 1, false);
+        std::string minions = FormatInspectConditionsPage(inspectInstId, critInst, "minions", Tr(MSTR_MINIONS_WORD), 1, true);
+        if (!buffs.empty())   { if (!extraText.empty()) extraText += " "; extraText += buffs; }
+        if (!debuffs.empty()) { if (!extraText.empty()) extraText += " "; extraText += debuffs; }
+        if (!minions.empty()) { if (!extraText.empty()) extraText += " "; extraText += minions; }
+    } else if (InstanceVarExists(g_savedSelf, g_savedOther, critInst, "spellgems")) {
+        RValue gArr;
+        if (ReadInstanceArray(critInst, "spellgems", gArr) && gArr.kind == KIND_ARRAY) {
+            std::string gems;
+            int gcnt = 0;
+            for (int k = 1; k <= 12; k++) {
+                RValue el;
+                if (!ReadArrayElement(gArr, k, el)) break;
+                double gid = RValueToDouble(el);
+                if (gid <= 100000.0) continue;
+                std::string gn = ResolveItemInstanceName(gid);
+                if (gn.empty()) continue;
+                if (!gems.empty()) gems += ", ";
+                gems += gn;
+                gcnt++;
+            }
+            if (gcnt > 0) {
+                if (!extraText.empty()) extraText += " ";
+                extraText += std::string(Tr(MSTR_WORD_SPELL_GEMS)) + ": " + gems + ".";
+            }
+        }
+    }
+    if (extraText.empty()) extraText = std::string(Tr(MSTR_WORD_ARTIFACT)) + ": " + Tr(MSTR_WORD_NONE_EQUIPPED);
+
+    ds.Set(1, Tr(MSTR_DSEC_IDENTITY), idText);
+    ds.Set(2, Tr(MSTR_DSEC_TRAITS),   traitText);
+    ds.Set(3, Tr(MSTR_DSEC_STATS),    statsText);
+    ds.Set(4, Tr(MSTR_DSEC_EXTRA),    extraText);
+    return ds;
+}
+
+static DetailSections BuildBestiaryDetailSections(double instId) {
+    DetailSections ds;
+    if (instId <= 0) return ds;
+    int cid = InstanceVarExists(g_savedSelf, g_savedOther, instId, "creature")
+        ? (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "creature", -1) : -1;
+    if (cid < 0) return ds;
+
+    auto sget = [&](const char* k) -> std::string {
+        const char* s = ReadInstanceString(g_savedSelf, g_savedOther, instId, k);
+        return (s && s[0]) ? std::string(s) : std::string();
+    };
+
+    const char* nm = GetCreatureName(cid);
+    std::string name = (nm && nm[0]) ? std::string(nm) : std::string();
+    std::string cls  = ReadCreatureClass(cid);
+    if (cls.empty()) cls = sget("class");
+
+    // Slot 1: Identity (Name, Class, Race, Mana if Summoning Brazier, Knowledge Rank)
+    std::string idText = name;
+    if (!cls.empty()) { if (!idText.empty()) idText += ", "; idText += cls; }
+    RValue crArr, crRow, raceEl;
+    if (GlobalArrayRv("creature", crArr) && ReadArrayElement(crArr, cid, crRow) && crRow.kind == KIND_ARRAY &&
+        ReadArrayElement(crRow, 1, raceEl) && (raceEl.kind & 0x1F) == KIND_STRING) {
+        std::string r = B7RaceName(raceEl);
+        if (!r.empty()) { if (!idText.empty()) idText += ", "; idText += r; }
+    }
+    bool summonMode = ReadInstanceReal(g_savedSelf, g_savedOther, instId, "summon", 0) > 0;
+    std::string mana = FormatManaProgress(cid);
+    if (summonMode && !mana.empty()) idText += ". " + mana;
+    int krank = KnowledgeRankOf(cid);
+    if (krank >= 0) idText += ". " + TrFmt(MSTR_KNOWLEDGE_RANK, KnowledgeRankLetter(krank));
+    if (!idText.empty() && idText.back() != '.') idText += ".";
+
+    // Slot 2: Trait
+    std::string traitText;
+    std::string tn, td;
+    if (ReadCreatureTrait(cid, tn, td)) {
+        traitText = std::string(Tr(MSTR_WORD_TRAIT)) + ": " + tn;
+        if (!td.empty()) {
+            if (!tn.empty()) traitText += ": ";
+            traitText += td;
+        }
+        if (!traitText.empty() && traitText.back() != '.') traitText += ".";
+    }
+
+    // Slot 3: Stats (from .str on subpage 0, or global.creature[cid][3..7] if on Lore/Knowledge subpage)
+    static const ModStrId kStatIds[5] = {
+        MSTR_STAT_HEALTH, MSTR_STAT_ATTACK, MSTR_STAT_INTELLIGENCE, MSTR_STAT_DEFENSE, MSTR_STAT_SPEED
+    };
+    std::string statsText;
+    std::string st = sget("str");
+    if (!st.empty() && ((st[0] >= '0' && st[0] <= '9') || st[0] == '-')) {
+        const char* p = st.c_str();
+        for (int idx = 0; idx < 5 && *p; ) {
+            while (*p && !((*p >= '0' && *p <= '9') || *p == '-')) p++;
+            if (!*p) break;
+            const char* start = p;
+            if (*p == '-') p++;
+            while (*p >= '0' && *p <= '9') p++;
+            if (p == start || (p == start + 1 && start[0] == '-')) continue;
+            if (!statsText.empty()) statsText += ", ";
+            statsText += Tr(kStatIds[idx]);
+            statsText += " ";
+            statsText.append(start, p - start);
+            idx++;
+        }
+    } else if (crRow.kind == KIND_ARRAY) {
+        for (int idx = 0; idx < 5; idx++) {
+            RValue se;
+            if (!ReadArrayElement(crRow, 3 + idx, se)) break;
+            int v = (int)RvNumber(se, -1.0);
+            if (v < 0) continue;
+            if (!statsText.empty()) statsText += ", ";
+            statsText += std::string(Tr(kStatIds[idx])) + " " + std::to_string(v);
+        }
+    }
+    if (!statsText.empty()) statsText += ".";
+
+    // Slot 4: Extra (Source, Knowledge progress, Mana, Lore)
+    std::string extraText;
+    std::string src = sget("src");
+    if (!src.empty()) extraText += TrFmt(MSTR_SOURCE_LABEL, src) + ".";
+    std::string kprog = FormatKnowledgeProgress(cid);
+    if (!kprog.empty()) { if (!extraText.empty()) extraText += " "; extraText += kprog + "."; }
+    if (!mana.empty())  { if (!extraText.empty()) extraText += " "; extraText += mana + "."; }
+    std::string lore = sget("lore");
+    if (!lore.empty()) {
+        char cleaned[2048]; CleanTextForSpeech(lore.c_str(), cleaned, sizeof(cleaned));
+        if (cleaned[0]) { if (!extraText.empty()) extraText += " "; extraText += std::string(Tr(MSTR_LORE_WORD)) + ": " + cleaned; }
+    }
+
+    ds.Set(1, Tr(MSTR_DSEC_IDENTITY), idText);
+    ds.Set(2, Tr(MSTR_DSEC_TRAITS),   traitText);
+    ds.Set(3, Tr(MSTR_DSEC_STATS),    statsText);
+    ds.Set(4, Tr(MSTR_DSEC_EXTRA),    extraText);
+    return ds;
+}
+
+static DetailSections BuildBsuDetailSections(double instId) {
+    DetailSections ds;
+    if (instId <= 0) return ds;
+    int stage = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "stage", 0);
+    int mode  = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "mode", 0);
+
+    auto sgetClean = [&](double id, const char* k) -> std::string {
+        if (id <= 0 || !InstanceVarExists(g_savedSelf, g_savedOther, id, k)) return std::string();
+        const char* s = ReadInstanceString(g_savedSelf, g_savedOther, id, k);
+        if (!s || !s[0]) return std::string();
+        char cleaned[1024]; CleanTextForSpeech(s, cleaned, sizeof(cleaned));
+        return std::string(cleaned);
+    };
+    auto readLiveCostNum = [&]() -> long long {
+        if (!InstanceVarExists(g_savedSelf, g_savedOther, instId, "cost")) return 0;
+        RValue getArgs[2]; MakeRealRValue(&getArgs[0], instId);
+        RefString ref; MakeStringRValue(&getArgs[1], &ref, "cost");
+        RValue val; memset(&val, 0, sizeof(val));
+        g_fn_variable_instance_get(val, g_savedSelf, g_savedOther, 2, getArgs);
+        if (val.kind == KIND_STRING) {
+            const char* s = RValueToString(val);
+            return (s && s[0]) ? strtoll(s, NULL, 10) : 0;
+        }
+        return (long long)RValueToDouble(val);
+    };
+    auto formatBrimCost = [&](long long costVal) -> std::string {
+        std::string brim = ReadGlobalNumericText("brimstone");
+        if (costVal > 0) {
+            std::string c = TrFmt(MSTR_COST_RES, std::to_string(costVal), Tr(MSTR_RES_BRIMSTONE));
+            if (!brim.empty()) c += TrFmt(MSTR_YOU_HAVE_COMMA, brim);
+            return c + ".";
+        }
+        return !brim.empty() ? (TrFmt(MSTR_YOU_HAVE_CORES, brim + " " + std::string(Tr(MSTR_RES_BRIMSTONE))) + ".") : std::string();
+    };
+
+    if (stage == 1) {
+        int ssel = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "slotSelected", 1);
+        if (ssel < 1) ssel = 1;
+        int totalSlots = BsuSlotCount(instId);
+        double artInst = BsuSelectedArtifact(instId);
+        std::string slotTxt;
+        if (artInst > 100000.0 && g_fn_inv_ArtifactStatString) {
+            RValue artRv; MakeRealRValue(&artRv, artInst);
+            std::string rawLine = ExtractNthArtifactSlotLine(CallInvItemScriptRaw(g_fn_inv_ArtifactStatString, artRv), ssel);
+            if (!rawLine.empty()) {
+                char cleaned[512]; CleanTextForSpeech(rawLine.c_str(), cleaned, sizeof(cleaned));
+                slotTxt = cleaned;
+            }
+        }
+        if (slotTxt.empty()) slotTxt = ReadPagedArrayEntry(instId, "slots", 1, 20, ssel);
+        bool isEmpty = IsArtifactSlotEmptyText(slotTxt, ReadArtifactEmptySlotLabels());
+        long long cval = (mode == 0) ? (isEmpty ? BlacksmithSocketSlotCost(ssel) : 0)
+                       : (mode == 1) ? BlacksmithUnsocketSlotCost(ssel, isEmpty) : 0;
+        std::string aname = (artInst > 100000.0) ? ResolveItemInstanceName(artInst) : std::string();
+        std::string nameStr = !aname.empty()
+            ? (aname + ", " + TrFmt(MSTR_SLOT_NUM, std::to_string(ssel)))
+            : TrFmt(MSTR_SLOT_NUM, std::to_string(ssel));
+        std::string qtyStr = (totalSlots > 0)
+            ? (TrFmt(MSTR_SLOT_NUM, std::to_string(ssel)) + ", " + TrPosOf(ssel, totalSlots))
+            : TrFmt(MSTR_SLOT_NUM, std::to_string(ssel));
+        ds.Set(1, Tr(MSTR_DSEC_DESCRIPTION), slotTxt);
+        ds.Set(2, Tr(MSTR_DSEC_QUANTITY),    qtyStr);
+        ds.Set(3, Tr(MSTR_DSEC_COST),        formatBrimCost(cval));
+        ds.Set(4, Tr(MSTR_DSEC_NAME),        nameStr);
+        return ds;
+    }
+
+    if (stage >= 2) {
+        int k = BsuStage2Kind(instId);
+        const char* selVar  = (k == 2) ? "itemSelected2" : (k == 3) ? "itemSelected3" : "itemSelected4";
+        const char* pageVar = (k == 2) ? "pageSelected2" : (k == 3) ? "pageSelected3" : "pageSelected4";
+        const char* arrVar  = (k == 2) ? "mats"          : (k == 3) ? "gems"          : "stones";
+        int sel  = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, selVar, 1);
+        int page = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, pageVar, 1);
+        int ssel = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "slotSelected", 1);
+        if (page < 1) page = 1;
+        std::string entry = ReadPagedArrayEntry(instId, arrVar, page, 18, sel);
+        double itemRef = ReadPagedItemRef(instId, arrVar, page, 18, sel);
+        if (entry.empty() && itemRef > 0) entry = ResolveItemInstanceName(itemRef);
+        int qty = (itemRef > 0 && InstanceVarExists(g_savedSelf, g_savedOther, itemRef, "quantity"))
+                  ? (int)ReadInstanceReal(g_savedSelf, g_savedOther, itemRef, "quantity", 0) : 0;
+        std::string desc;
+        if (itemRef > 0 && g_fn_inv_ItemGetDescription) {
+            RValue refRv; MakeRealRValue(&refRv, itemRef);
+            desc = CallInvItemScript(g_fn_inv_ItemGetDescription, refRv);
+            if (!entry.empty() && desc.rfind(entry, 0) == 0) {
+                size_t p = entry.size();
+                while (p < desc.size() && (desc[p] == '.' || desc[p] == ',' || desc[p] == ':' || desc[p] == ' ')) p++;
+                desc.erase(0, p);
+            }
+        }
+        if (desc.empty()) desc = sgetClean(instId, "str");
+        long long stage2Cost = readLiveCostNum();
+        if (stage2Cost <= 0 || (k != 4 && BlacksmithSocketSlotCost(ssel) > 0)) {
+            int fixedCost = BlacksmithSocketSlotCost(ssel);
+            if (fixedCost > 0) stage2Cost = fixedCost;
+        }
+        ds.Set(1, Tr(MSTR_DSEC_DESCRIPTION), desc);
+        ds.Set(2, Tr(MSTR_DSEC_QUANTITY),    qty > 0 ? TrFmt(MSTR_QUANTITY_LBL, std::to_string(qty)) : std::string());
+        ds.Set(3, Tr(MSTR_DSEC_COST),        formatBrimCost(stage2Cost));
+        ds.Set(4, Tr(MSTR_DSEC_NAME),        entry);
+        return ds;
+    }
+
+    // stage == 0: Artifact list
+    double artInst = BsuSelectedArtifact(instId);
+    std::string aname;
+    int artTier = 0;
+    bool artAwakened = false;
+    if (artInst > 100000.0) {
+        RValue artRv; MakeRealRValue(&artRv, artInst);
+        aname = CallInvItemScript(g_fn_inv_ItemGetName, artRv);
+        if (aname.empty()) aname = sgetClean(artInst, "nickname");
+        artTier = (int)ReadInstanceReal(g_savedSelf, g_savedOther, artInst, "tier", 0);
+        artAwakened = ReadInstanceReal(g_savedSelf, g_savedOther, artInst, "awakened", 0.0) > 0.0;
+    }
+    if (aname.empty()) aname = sgetClean(instId, "str");
+    std::string stats = (artInst > 100000.0) ? ReadArtifactStatsText(artInst) : std::string();
+    std::string owner = (artInst > 100000.0) ? ReadArtifactOwnerText(artInst) : sgetClean(instId, "equipped");
+    std::string qtyOwner;
+    if (artTier >= 1) qtyOwner = std::string(Tr(MSTR_TIER_WORD)) + " " + std::to_string(artTier);
+    if (!owner.empty()) qtyOwner += (qtyOwner.empty() ? "" : ". ") + owner;
+    long long upgCost = (mode == 2)
+        ? ((artInst > 100000.0) ? (long long)BlacksmithUpgradeCost(artTier, artAwakened) : readLiveCostNum())
+        : 0;
+    ds.Set(1, Tr(MSTR_DSEC_DESCRIPTION), stats);
+    ds.Set(2, Tr(MSTR_DSEC_QUANTITY),    qtyOwner);
+    ds.Set(3, Tr(MSTR_DSEC_COST),        formatBrimCost(upgCost));
+    ds.Set(4, Tr(MSTR_DSEC_NAME),        aname);
+    return ds;
+}
+
+static DetailSections BuildItemMenuDetailSections(double instId) {
+    DetailSections ds;
+    if (instId <= 0) return ds;
+    int sel     = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "menuSelected", 1);
+    int page    = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "pageSelected", 1);
+    int perPage = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "itemsperpage", 18);
+    if (sel < 1) sel = 1;
+    if (page < 1) page = 1;
+    if (perPage < 1) perPage = 18;
+
+    auto sgetClean = [&](const char* k) -> std::string {
+        if (!InstanceVarExists(g_savedSelf, g_savedOther, instId, k)) return std::string();
+        const char* s = ReadInstanceString(g_savedSelf, g_savedOther, instId, k);
+        if (!s || !s[0]) return std::string();
+        char cleaned[1024]; CleanTextForSpeech(s, cleaned, sizeof(cleaned));
+        return std::string(cleaned);
+    };
+
+    std::string str    = sgetClean("str");
+    std::string quant  = sgetClean("quant");
+    std::string str2   = sgetClean("str2");
+    std::string cmpTxt = sgetClean("txt");
+
+    std::string itemName;
+    double itemInst = -1;
+    RValue itemRv; memset(&itemRv, 0, sizeof(itemRv));
+    bool hasItemRv = ReadPagedItemRValue(instId, "items", page, perPage, sel, itemRv);
+    if (!hasItemRv && InstanceVarExists(g_savedSelf, g_savedOther, instId, "item")) {
+        RValue args[2]; RefString kref; MakeRealRValue(&args[0], instId); MakeStringRValue(&args[1], &kref, "item");
+        g_fn_variable_instance_get(itemRv, g_savedSelf, g_savedOther, 2, args);
+        hasItemRv = (RValueToDouble(itemRv) > 100000.0);
+    }
+    if (hasItemRv) {
+        itemInst = RValueToDouble(itemRv);
+        itemName = CallInvItemScript(g_fn_inv_ItemGetName, itemRv);
+        if (itemName.empty()) itemName = ResolveItemInstanceName(itemInst);
+        if (!itemName.empty() && InstanceVarExists(g_savedSelf, g_savedOther, itemInst, "spellid")) {
+            std::string gc = ResolveSpellGemClass(itemInst);
+            if (!gc.empty() && itemName.find(gc) == std::string::npos) itemName += ", " + gc;
+        }
+    }
+
+    std::string desc = str;
+    std::string qtyOwner = quant;
+    if (hasItemRv && IsArtifactInstance(itemInst)) {
+        std::string stats = ReadArtifactStatsText(itemInst);
+        if (!stats.empty()) desc = stats;
+        if (!cmpTxt.empty() && desc.find(cmpTxt) == std::string::npos)
+            desc = desc.empty() ? cmpTxt : (desc + ". " + cmpTxt);
+        int tier = (int)ReadInstanceReal(g_savedSelf, g_savedOther, itemInst, "tier", 0);
+        std::string owner = ReadArtifactOwnerText(itemInst);
+        if (tier >= 1) qtyOwner += (qtyOwner.empty() ? "" : ", ") + std::string(Tr(MSTR_TIER_WORD)) + " " + std::to_string(tier);
+        if (!owner.empty()) qtyOwner += (qtyOwner.empty() ? "" : ". ") + owner;
+    } else if (itemInst > 100000.0 && qtyOwner.empty() && InstanceVarExists(g_savedSelf, g_savedOther, itemInst, "quantity")) {
+        int q = (int)ReadInstanceReal(g_savedSelf, g_savedOther, itemInst, "quantity", 0);
+        if (q > 0) qtyOwner = TrFmt(MSTR_QUANTITY_LBL, std::to_string(q));
+    }
+
+    ds.Set(1, Tr(MSTR_DSEC_DESCRIPTION), desc);
+    ds.Set(2, Tr(MSTR_DSEC_QUANTITY),    qtyOwner);
+    ds.Set(3, Tr(MSTR_DSEC_COST),        str2);
+    ds.Set(4, Tr(MSTR_DSEC_NAME),        !itemName.empty() ? itemName : str);
+    return ds;
+}
+
+static DetailSections BuildShopDetailSections(double instId) {
+    DetailSections ds;
+    if (instId <= 0) return ds;
+    int onPage = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "itemsonpage", 0);
+    if (onPage <= 0) return ds;
+    int sel     = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "itemselected", 1);
+    int page    = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "pageSelected", 1);
+    int perPage = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "itemsperpage", 18);
+    if (sel < 1) sel = 1;
+    if (sel > onPage) sel = onPage;
+    if (page < 1) page = 1;
+    if (perPage < 1) perPage = 18;
+    int idx = (page - 1) * perPage + sel;
+
+    std::string itemName = ReadPagedArrayEntry(instId, "names", page, perPage, sel);
+    RValue itemRv; memset(&itemRv, 0, sizeof(itemRv));
+    bool hasItem = ReadPagedItemRValue(instId, "items", page, perPage, sel, itemRv);
+    double itemInst = hasItem ? RValueToDouble(itemRv) : -1.0;
+    if (itemName.empty() && hasItem) {
+        itemName = CallInvItemScript(g_fn_inv_ItemGetName, itemRv);
+        if (itemName.empty() && itemInst > 100000.0) itemName = ResolveItemInstanceName(itemInst);
+    }
+
+    std::string desc = hasItem ? CallInvItemScript(g_fn_inv_ItemGetDescription, itemRv) : std::string();
+    if (desc.empty()) desc = ReadPagedArrayEntry(instId, "desc", page, perPage, sel);
+    if (itemInst > 100000.0 &&
+        (desc.find("Mana") != std::string::npos || desc.find(Tr(MSTR_MANA_WORD)) != std::string::npos) &&
+        InstanceVarExists(g_savedSelf, g_savedOther, itemInst, "param")) {
+        int cid = (int)ReadInstanceReal(g_savedSelf, g_savedOther, itemInst, "param", -1);
+        std::string tn, td;
+        if (cid >= 0 && ReadCreatureTrait(cid, tn, td)) {
+            if (!desc.empty() && desc.back() != '.') desc += ".";
+            desc += " " + std::string(Tr(MSTR_WORD_TRAIT)) + ": " + tn;
+            if (!td.empty()) desc += ": " + td;
+        }
+    }
+
+    std::string qtyStr;
+    if (itemInst > 100000.0 && InstanceVarExists(g_savedSelf, g_savedOther, itemInst, "quantity")) {
+        int q = (int)ReadInstanceReal(g_savedSelf, g_savedOther, itemInst, "quantity", 0);
+        if (q > 0) qtyStr = TrFmt(MSTR_QUANTITY_LBL, std::to_string(q));
+    }
+
+    std::string costStr;
+    if (InstanceVarExists(g_savedSelf, g_savedOther, instId, "cost")) {
+        RValue cArr, cEl;
+        if (ReadInstanceArray(instId, "cost", cArr) && cArr.kind == KIND_ARRAY && ReadArrayElement(cArr, idx, cEl)) {
+            if (cEl.kind == KIND_STRING) { const char* s = RValueToString(cEl); if (s && s[0]) costStr = s; }
+            else if (cEl.kind != KIND_UNDEFINED && cEl.kind != KIND_ARRAY) costStr = std::to_string((long long)RValueToDouble(cEl));
+        }
+    }
+    std::string curName;
+    if (InstanceVarExists(g_savedSelf, g_savedOther, instId, "cur_name")) {
+        const char* cn = ReadInstanceString(g_savedSelf, g_savedOther, instId, "cur_name");
+        if (cn && cn[0]) { char cleaned[256]; CleanTextForSpeech(cn, cleaned, sizeof(cleaned)); curName = cleaned; }
+    }
+    if (ShopUsesAllResources(instId)) curName = Tr(MSTR_OF_EACH_RES);
+    std::string costFull;
+    if (!costStr.empty()) {
+        costFull = curName.empty() ? costStr : TrFmt(MSTR_COST_RES, costStr, curName);
+    }
+    std::string hdr = ShopHeader(instId);
+    if (!hdr.empty()) costFull += (costFull.empty() ? "" : ". ") + hdr;
+
+    ds.Set(1, Tr(MSTR_DSEC_DESCRIPTION), desc);
+    ds.Set(2, Tr(MSTR_DSEC_QUANTITY),    qtyStr);
+    ds.Set(3, Tr(MSTR_DSEC_COST),        costFull);
+    ds.Set(4, Tr(MSTR_DSEC_NAME),        itemName);
+    return ds;
+}
+
+static DetailSections BuildArtboxDetailSections(double instId) {
+    DetailSections ds;
+    if (instId <= 0) return ds;
+    int sel     = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "itemselected", 1);
+    int page    = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "pageSelected", 1);
+    int perPage = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "itemsperpage", 10);
+    if (sel < 1) sel = 1;
+    if (page < 1) page = 1;
+    if (perPage < 1) perPage = 10;
+    RValue itemElem;
+    bool hasItem = ReadPagedItemRValue(instId, "items", page, perPage, sel, itemElem);
+    double itemInst = hasItem ? RValueToDouble(itemElem) : -1.0;
+
+    std::string name, desc, qtyStr;
+    if (itemInst > 100000.0) {
+        name = CallInvItemScript(g_fn_inv_ItemGetName, itemElem);
+        if (name.empty()) name = ResolveItemInstanceName(itemInst);
+        desc = CallInvItemScript(g_fn_inv_ItemGetDescription, itemElem);
+        if (desc.empty()) desc = ListDesc(instId, "desc");
+        int qty  = InstanceVarExists(g_savedSelf, g_savedOther, itemInst, "quantity") ? (int)ReadInstanceReal(g_savedSelf, g_savedOther, itemInst, "quantity", 0) : 0;
+        int tier = InstanceVarExists(g_savedSelf, g_savedOther, itemInst, "tier") ? (int)ReadInstanceReal(g_savedSelf, g_savedOther, itemInst, "tier", 0) : 0;
+        if (qty > 0)  qtyStr = TrFmt(MSTR_QUANTITY_LBL, std::to_string(qty));
+        if (tier >= 1) qtyStr += (qtyStr.empty() ? "" : ", ") + std::string(Tr(MSTR_TIER_WORD)) + " " + std::to_string(tier);
+        if (InstanceVarExists(g_savedSelf, g_savedOther, itemInst, "spellid")) {
+            int chg  = (int)ReadInstanceReal(g_savedSelf, g_savedOther, itemInst, "charges", -1);
+            int chgM = (int)ReadInstanceReal(g_savedSelf, g_savedOther, itemInst, "charges_max", -1);
+            if (chg >= 0 && chgM > 0)
+                qtyStr += (qtyStr.empty() ? "" : ", ") + std::string(Tr(MSTR_WORD_CHARGES)) + ": " + TrPosOf(chg, chgM);
+        }
+    } else {
+        name = ListDesc(instId, "name");
+        desc = ListDesc(instId, "desc");
+        int qty = InstanceVarExists(g_savedSelf, g_savedOther, instId, "quantity") ? (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "quantity", 0) : 0;
+        if (qty > 0) qtyStr = TrFmt(MSTR_QUANTITY_LBL, std::to_string(qty));
+    }
+    ds.Set(1, Tr(MSTR_DSEC_DESCRIPTION), desc);
+    ds.Set(2, Tr(MSTR_DSEC_QUANTITY),    qtyStr);
+    ds.Set(3, Tr(MSTR_DSEC_COST),        std::string());
+    ds.Set(4, Tr(MSTR_DSEC_NAME),        name);
+    return ds;
+}
+
+static DetailSections CollectActiveDetailSections() {
+    DetailSections ds;
+    if (!g_screenMgr) return ds;
+    nav::Screen* top = g_screenMgr->Top();
+    if (!top) return ds;
+
+    // 1. Blacksmith Upgrade / Socket / Unsocket (obj_bsupgrade)
+    if (top == &g_bsupgradeScreen) return BuildBsuDetailSections(BsuInstId());
+
+    // 2. Inventory / Equip Artifact / Equip Spell Gem (obj_itemmenu)
+    if (top == &g_itemMenuScreen.screen) return BuildItemMenuDetailSections(GetInstanceId(g_savedSelf, g_savedOther, g_objIdx_itemmenu));
+
+    // 3. View Artifact popup (obj_artifactview)
+    if (top == &g_artifactViewScreen) {
+        double id = ArtifactViewInstId();
+        double artInst = (id > 0) ? ReadInstanceReal(g_savedSelf, g_savedOther, id, "art", -1.0) : -1.0;
+        if (artInst > 100000.0) {
+            RValue artRv; MakeRealRValue(&artRv, artInst);
+            std::string name = CallInvItemScript(g_fn_inv_ItemGetName, artRv);
+            if (name.empty()) name = ResolveItemInstanceName(artInst);
+            int tier = (int)ReadInstanceReal(g_savedSelf, g_savedOther, artInst, "tier", 0);
+            std::string owner = ReadArtifactOwnerText(artInst);
+            std::string qtyOwner;
+            if (tier >= 1) qtyOwner = std::string(Tr(MSTR_TIER_WORD)) + " " + std::to_string(tier);
+            if (!owner.empty()) qtyOwner += (qtyOwner.empty() ? "" : ". ") + owner;
+            ds.Set(1, Tr(MSTR_DSEC_DESCRIPTION), ReadArtifactStatsText(artInst));
+            ds.Set(2, Tr(MSTR_DSEC_QUANTITY),    qtyOwner);
+            ds.Set(3, Tr(MSTR_DSEC_COST),        std::string());
+            ds.Set(4, Tr(MSTR_DSEC_NAME),        name);
+        }
+        return ds;
+    }
+
+    // 4. Loot / Artifact / Material Popup (obj_artifactbox)
+    if (top == &g_artboxScreen.screen) return BuildArtboxDetailSections(GetInstanceId(g_savedSelf, g_savedOther, g_objIdx_artifactbox));
+
+    // 5. Blacksmith Forge (obj_bsforge)
+    if (top == &g_forgeScreen.screen) {
+        double id = GetInstanceId(g_savedSelf, g_savedOther, g_objIdx_bsforge);
+        if (id > 0) {
+            int sel = (int)ReadInstanceReal(g_savedSelf, g_savedOther, id, "menuSelected", 1);
+            std::string name = ReadPagedArrayEntry(id, "menuText", 1, 30, sel);
+            ds.Set(1, Tr(MSTR_DSEC_DESCRIPTION), ListDesc(id, "rstr"));
+            ds.Set(2, Tr(MSTR_DSEC_QUANTITY),    std::string());
+            ds.Set(3, Tr(MSTR_DSEC_COST),        ForgeHeader(id));
+            ds.Set(4, Tr(MSTR_DSEC_NAME),        name);
+        }
+        return ds;
+    }
+
+    // 6. Enchanter Craft Spell Gem (obj_gemcraft)
+    if (top == &g_gemcraftScreen.screen) {
+        double id = GetInstanceId(g_savedSelf, g_savedOther, g_objIdx_gemcraft);
+        if (id > 0) {
+            std::string rstr = ListDesc(id, "rstr");
+            int sel  = (int)ReadInstanceReal(g_savedSelf, g_savedOther, id, "menuSelected", 1);
+            int page = (int)ReadInstanceReal(g_savedSelf, g_savedOther, id, "pageSelected", 1);
+            int per  = (int)ReadInstanceReal(g_savedSelf, g_savedOther, id, "itemsperpage", 18);
+            std::string name = ReadPagedArrayEntry(id, "menuText", page < 1 ? 1 : page, per < 1 ? 18 : per, sel < 1 ? 1 : sel);
+            ds.Set(1, Tr(MSTR_DSEC_DESCRIPTION), rstr);
+            ds.Set(2, Tr(MSTR_DSEC_QUANTITY),    std::string());
+            ds.Set(3, Tr(MSTR_DSEC_COST),        GemCraftHeader(id));
+            ds.Set(4, Tr(MSTR_DSEC_NAME),        !name.empty() ? name : rstr);
+        }
+        return ds;
+    }
+
+    // 7. Manage Spell Gems (obj_equipspellgems, stage 0)
+    if (top == &g_equipGemsScreen) {
+        double id = EgInstId();
+        if (id > 0 && (int)ReadInstanceReal(g_savedSelf, g_savedOther, id, "stage", 0) == 0) {
+            int sel     = (int)ReadInstanceReal(g_savedSelf, g_savedOther, id, "menuSelected", 1);
+            int page    = (int)ReadInstanceReal(g_savedSelf, g_savedOther, id, "pageSelected", 1);
+            int perPage = (int)ReadInstanceReal(g_savedSelf, g_savedOther, id, "spellsperpage", 18);
+            double gemInst = ReadPagedItemRef(id, "spells", page < 1 ? 1 : page, perPage < 1 ? 18 : perPage, sel < 1 ? 1 : sel);
+            if (gemInst > 100000.0) {
+                std::string nm = ResolveItemInstanceName(gemInst);
+                std::string gc = ResolveSpellGemClass(gemInst);
+                if (!gc.empty() && nm.find(gc) == std::string::npos) nm += ", " + gc;
+                int chg  = (int)ReadInstanceReal(g_savedSelf, g_savedOther, gemInst, "charges", -1);
+                int chgM = (int)ReadInstanceReal(g_savedSelf, g_savedOther, gemInst, "charges_max", -1);
+                std::string qtyStr;
+                if (chg >= 0 && chgM > 0) qtyStr = std::string(Tr(MSTR_WORD_CHARGES)) + ": " + TrPosOf(chg, chgM);
+                ds.Set(1, Tr(MSTR_DSEC_DESCRIPTION), ListDesc(id, "str"));
+                ds.Set(2, Tr(MSTR_DSEC_QUANTITY),    qtyStr);
+                ds.Set(3, Tr(MSTR_DSEC_COST),        std::string());
+                ds.Set(4, Tr(MSTR_DSEC_NAME),        nm);
+            }
+        }
+        return ds;
+    }
+
+    // 8. Shops (obj_shop) & Vendor Shop (obj_vendorshop)
+    if (top == &g_shopScreen.screen) return BuildShopDetailSections(GetInstanceId(g_savedSelf, g_savedOther, g_objIdx_shop));
+    if (top == &g_b7Vendor.screen) {
+        double id = Batch3Inst(g_objIdx_vendorshop);
+        if (id > 0) {
+            Batch4Page p = VendorPage(id);
+            double item = ReadPagedItemRef(id, "items", p.page, p.perPage, p.sel);
+            std::string name;
+            std::string qtyStr;
+            if (item > 100000.0) {
+                RValue el; MakeRealRValue(&el, item);
+                name = B5Clean(CallInvItemScript(g_fn_inv_ItemGetName, el));
+                double q = ReadInstanceReal(g_savedSelf, g_savedOther, item, "quantity", 1.0);
+                if (q >= 1.0) qtyStr = TrFmt(MSTR_QUANTITY_LBL, B5Num(q));
+            }
+            std::string price = VendorPrice(id);
+            ds.Set(1, Tr(MSTR_DSEC_DESCRIPTION), B5InstText(id, "desc"));
+            ds.Set(2, Tr(MSTR_DSEC_QUANTITY),    qtyStr);
+            ds.Set(3, Tr(MSTR_DSEC_COST),        price.empty() ? std::string() : TrFmt(MSTR_COSTS_EACH_RES, price));
+            ds.Set(4, Tr(MSTR_DSEC_NAME),        name);
+        }
+        return ds;
+    }
+
+    // 9. Batch 4 Blacksmith / Enchanter item lists (Brand, Salvage, Etch, Grind Stone, Transmute Gem)
+    for (Batch4ItemList* L : g_b4ItemLists) {
+        if (top == &L->screen) {
+            double id = Batch3Inst(*L->objIdx);
+            if (id > 0) {
+                Batch4Page p = Batch4ItemPage(id);
+                double item = ReadPagedItemRef(id, L->arrName, p.page, p.perPage, p.sel);
+                if (item > 100000.0) {
+                    std::vector<std::string> tags;
+                    std::string detail;
+                    if (L->describe) L->describe(item, tags, detail);
+                    std::string qtyTags;
+                    for (const std::string& tg : tags) {
+                        if (!tg.empty()) qtyTags += (qtyTags.empty() ? "" : ", ") + tg;
+                    }
+                    int tier = InstanceVarExists(g_savedSelf, g_savedOther, item, "tier")
+                        ? (int)ReadInstanceReal(g_savedSelf, g_savedOther, item, "tier", 0) : 0;
+                    if (tier >= 1) qtyTags += (qtyTags.empty() ? "" : ", ") + std::string(Tr(MSTR_TIER_WORD)) + " " + std::to_string(tier);
+                    ds.Set(1, Tr(MSTR_DSEC_DESCRIPTION), detail);
+                    ds.Set(2, Tr(MSTR_DSEC_QUANTITY),    qtyTags);
+                    ds.Set(3, Tr(MSTR_DSEC_COST),        std::string());
+                    ds.Set(4, Tr(MSTR_DSEC_NAME),        Batch4ItemName(item));
+                }
+            }
+            return ds;
+        }
+    }
+
+    // 10. Enchanter Spell Enchant / Disenchant (obj_spellenchant / obj_spelldisenchant)
+    if (top == &g_b4SpellEnchant.screen || top == &g_b4SpellDisenchant.screen) {
+        Batch4GemMod* M = (top == &g_b4SpellEnchant.screen) ? &g_b4SpellEnchant : &g_b4SpellDisenchant;
+        double id = Batch3Inst(*M->objIdx);
+        if (id > 0) {
+            int stage = (int)ReadInstanceReal(g_savedSelf, g_savedOther, id, "stage", 0.0);
+            Batch4Page p = Batch4ItemPage(id);
+            double gem = ReadPagedItemRef(id, "items", p.page, p.perPage, p.sel);
+            if (stage == 0 && gem > 100000.0) {
+                int chg  = (int)ReadInstanceReal(g_savedSelf, g_savedOther, gem, "charges", -1);
+                int chgM = (int)ReadInstanceReal(g_savedSelf, g_savedOther, gem, "charges_max", -1);
+                std::string qtyStr = (chg >= 0 && chgM > 0) ? (std::string(Tr(MSTR_WORD_CHARGES)) + ": " + TrPosOf(chg, chgM)) : std::string();
+                ds.Set(1, Tr(MSTR_DSEC_DESCRIPTION), Batch4GemDetail(gem, false));
+                ds.Set(2, Tr(MSTR_DSEC_QUANTITY),    qtyStr);
+                ds.Set(3, Tr(MSTR_DSEC_COST),        GemModStageHeader(M, 0));
+                ds.Set(4, Tr(MSTR_DSEC_NAME),        Batch4ItemName(gem));
+            } else if (stage > 0) {
+                int ppage, ppages, pper, ponPage, psel;
+                Batch4PropPage(M, id, ppage, ppages, pper, ponPage, psel);
+                int idx = (ppage - 1) * pper + psel;
+                std::string pname = M->enchant
+                    ? ReadPagedArrayEntry(id, "properties_name", ppage, pper, psel)
+                    : ReadPagedArrayEntry(id, "properties", 1, 30, psel);
+                std::string pdesc = M->enchant ? ReadPagedArrayEntry(id, "properties_desc", ppage, pper, psel) : std::string();
+                (void)idx;
+                ds.Set(1, Tr(MSTR_DSEC_DESCRIPTION), !pdesc.empty() ? pdesc : pname);
+                ds.Set(2, Tr(MSTR_DSEC_QUANTITY),    std::string());
+                ds.Set(3, Tr(MSTR_DSEC_COST),        GemModStageHeader(M, 1));
+                ds.Set(4, Tr(MSTR_DSEC_NAME),        pname);
+            }
+        }
+        return ds;
+    }
+
+    // 11. Bestiary & Summoning Brazier (obj_library_beastiary)
+    if (top == &g_bestiaryScreen.screen) {
+        return BuildBestiaryDetailSections(GetInstanceId(g_savedSelf, g_savedOther, g_objIdx_beastiary));
+    }
+
+    // 12. Party Creature Menu (obj_menu -> Creatures)
+    if (top == &g_menuScreen) {
+        double id = GetInstanceId(g_savedSelf, g_savedOther, g_objIdx_menu);
+        if (id > 0 && MenuTitleMatches(MenuTitle(id), "L_MENU_TITLE_CREATURES", "Creatures")) {
+            int csel = (int)ReadGlobalReal("critselected", 1.0);
+            if (csel < 1) csel = 1;
+            return BuildCreatureDetailSections(PartyCreatureInst(csel));
+        }
+        return ds;
+    }
+
+    // 13. Battle Inspect (obj_inspect)
+    if (top == &g_inspectScreen) {
+        double id = InspectInstId();
+        double crit = (id > 0) ? ReadInstanceReal(g_savedSelf, g_savedOther, id, "crit", -1.0) : -1.0;
+        return BuildCreatureDetailSections(crit, id);
+    }
+
+    // 14. Standalone Creature Sheet (obj_critsheet)
+    if (top == &g_critSheetScreen.screen) {
+        double id = GetInstanceId(g_savedSelf, g_savedOther, g_objIdx_critsheet);
+        double crit = (id > 0) ? ReadInstanceReal(g_savedSelf, g_savedOther, id, "crit", -1.0) : -1.0;
+        return BuildCreatureDetailSections(crit);
+    }
+
+    // 15. Level Match (obj_levelmatch)
+    if (top == &g_levelMatchScreen) {
+        double id = LevelMatchInstId();
+        if (id > 0) {
+            int page    = (int)ReadInstanceReal(g_savedSelf, g_savedOther, id, "pageSelected", 1.0);
+            int perPage = (int)ReadInstanceReal(g_savedSelf, g_savedOther, id, "critsperpage", 10.0);
+            int sel     = (int)ReadInstanceReal(g_savedSelf, g_savedOther, id, "menuSelected", 1.0);
+            if (page < 1) page = 1;
+            if (perPage < 1) perPage = 10;
+            if (sel < 1) sel = 1;
+            return BuildCreatureDetailSections(LevelMatchCritForSlot(id, page, perPage, sel));
+        }
+        return ds;
+    }
+
+    // 16. Menagerie & Fusion creature lists (Deposit, Withdraw, Release, Lock, Breeding)
+    if (top == &g_stableDepositScreen) {
+        double id = StableDepositInstId();
+        int sel = (id > 0) ? (int)ReadInstanceReal(g_savedSelf, g_savedOther, id, "menuSelected", 1.0) : 1;
+        return BuildCreatureDetailSections(id > 0 ? StableDepositCritAt(id, sel < 1 ? 1 : sel) : -1.0);
+    }
+    if (top == &g_stableWithdrawScreen) {
+        double id = StableWithdrawInstId();
+        if (id > 0) {
+            Batch3Page p = Batch3ReadPage(id, "critsperpage", "critsonpage");
+            return BuildCreatureDetailSections(GlobalStableCritAt((p.page - 1) * p.perPage + p.sel));
+        }
+        return ds;
+    }
+    if (top == &g_stableReleaseScreen) {
+        double id = StableReleaseInstId();
+        if (id > 0) {
+            Batch3Page p = Batch3ReadPage(id, "critsperpage", "critsonpage");
+            return BuildCreatureDetailSections(GlobalStableCritAt((p.page - 1) * p.perPage + p.sel));
+        }
+        return ds;
+    }
+    if (top == &g_stableLockScreen) {
+        double id = StableLockInstId();
+        if (id > 0) {
+            Batch3Page p = Batch3ReadPage(id, "critsperpage", "critsonpage");
+            return BuildCreatureDetailSections(InstArrayCritAt(id, "crits", (p.page - 1) * p.perPage + p.sel));
+        }
+        return ds;
+    }
+    if (top == &g_breedingScreen) {
+        double id = BreedingInstId();
+        if (id > 0 && BreedingStage(id) < 3) {
+            Batch3Page p = Batch3ReadPage(id, "critsperpage", "critsonpage");
+            return BuildCreatureDetailSections(InstArrayCritAt(id, "crits", (p.page - 1) * p.perPage + p.sel));
+        }
+        return ds;
+    }
+
+    return ds;
+}
+
+static void HandleDetailSectionAction(ModAction act, const ModConfig& cfg) {
+    DetailSections ds = CollectActiveDetailSections();
+    if (act == MOD_ACT_DETAIL_LIST) {
+        std::string keyNames[4];
+        for (int i = 0; i < 4; ++i) {
+            keyNames[i] = FormatKeyBindingSpoken(cfg.keys[(ModAction)((int)MOD_ACT_DETAIL_1 + i)]);
+        }
+        std::string msg = FormatDetailSectionListSpoken(ds, keyNames);
+        SpeakText(msg.c_str(), true);
+        return;
+    }
+    int slot = ((int)act - (int)MOD_ACT_DETAIL_1) + 1;
+    std::string msg = FormatDetailSectionSpoken(ds, slot);
+    SpeakText(msg.c_str(), true);
+}
+
 // True when a kernel screen owns the given object index (so the legacy B-scan must not adopt it as
 // the active menu). Covers the bespoke ports plus any list-screen descriptor that can currently claim.
 static bool NavOwnsObject(int objIdx) {
@@ -17217,6 +18067,13 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
                 }
                 break;
             }
+            case MOD_ACT_DETAIL_1:
+            case MOD_ACT_DETAIL_2:
+            case MOD_ACT_DETAIL_3:
+            case MOD_ACT_DETAIL_4:
+            case MOD_ACT_DETAIL_LIST:
+                if (!InputWidgetAlive()) HandleDetailSectionAction(modAction, g_modConfig);
+                break;
             case MOD_ACT_DEBUG_TOGGLE:
                 g_debugMode = !g_debugMode;
                 LogMsg("Debug mode %s", g_debugMode ? "ON" : "OFF");

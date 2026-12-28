@@ -4139,7 +4139,8 @@ TEST(mod_config_defaults_and_roundtrip_ini) {
     SetModLanguageByCode("en");
     ModConfig cfg;
     ASSERT(cfg.beaconVolume == 50);
-    // All 15 default bindings must be valid and mutually distinct
+    // All 20 default bindings must be valid and mutually distinct
+    ASSERT_INT_EQ((int)MOD_ACT_COUNT, 20);
     for (int i = 0; i < MOD_ACT_COUNT; ++i) {
         ASSERT(!cfg.keys[i].IsUnbound());
         for (int j = i + 1; j < MOD_ACT_COUNT; ++j) {
@@ -4148,6 +4149,11 @@ TEST(mod_config_defaults_and_roundtrip_ini) {
     }
     ASSERT(cfg.keys[MOD_ACT_MENU].vk == VK_F2);
     ASSERT(!cfg.keys[MOD_ACT_MENU].ctrl);
+    ASSERT(cfg.keys[MOD_ACT_DETAIL_1].vk == '1' && cfg.keys[MOD_ACT_DETAIL_1].ctrl);
+    ASSERT(cfg.keys[MOD_ACT_DETAIL_2].vk == '2' && cfg.keys[MOD_ACT_DETAIL_2].ctrl);
+    ASSERT(cfg.keys[MOD_ACT_DETAIL_3].vk == '3' && cfg.keys[MOD_ACT_DETAIL_3].ctrl);
+    ASSERT(cfg.keys[MOD_ACT_DETAIL_4].vk == '4' && cfg.keys[MOD_ACT_DETAIL_4].ctrl);
+    ASSERT(cfg.keys[MOD_ACT_DETAIL_LIST].vk == '0' && cfg.keys[MOD_ACT_DETAIL_LIST].ctrl);
 
     // Modify volume & bindings, serialize, parse back, and verify exact roundtrip
     cfg.beaconVolume = 85;
@@ -4273,6 +4279,61 @@ TEST(decoration_menu_state_subheaders_nodes_and_star) {
     ASSERT(DecMenuRowHasCurrentStar("[decor_speedup] Double Walk Speed[yellowstar]"));
     ASSERT(!DecMenuRowHasCurrentStar("[decor_slowdownG] Normal Walk Speed"));
     ASSERT(!DecMenuRowHasCurrentStar(nullptr));
+}
+
+TEST(detail_sections_item_and_creature_formatting_and_rebind) {
+    SetModLanguageByCode("en");
+
+    // Unsupported screen
+    DetailSections empty;
+    ASSERT_STR_EQ(FormatDetailSectionSpoken(empty, 1).c_str(), "No detail sections on this screen.");
+    std::string defKeys[4] = { "Ctrl + 1", "Ctrl + 2", "Ctrl + 3", "Ctrl + 4" };
+    ASSERT_STR_EQ(FormatDetailSectionListSpoken(empty, defKeys).c_str(), "No detail sections on this screen.");
+
+    // Blacksmith / item screen layout (1=Description, 2=Quantity, 3=Cost, 4=Name)
+    DetailSections item;
+    item.Set(1, Tr(MSTR_DSEC_DESCRIPTION), "Socket into an artifact to increase Attack by 15%.");
+    item.Set(2, Tr(MSTR_DSEC_QUANTITY),    "Quantity 7");
+    item.Set(3, Tr(MSTR_DSEC_COST),        "Cost: 100 Brimstone, you have 3734.");
+    item.Set(4, Tr(MSTR_DSEC_NAME),        "Red Amber");
+    ASSERT_STR_EQ(FormatDetailSectionSpoken(item, 1).c_str(), "Socket into an artifact to increase Attack by 15%.");
+    ASSERT_STR_EQ(FormatDetailSectionSpoken(item, 2).c_str(), "Quantity 7");
+    ASSERT_STR_EQ(FormatDetailSectionSpoken(item, 3).c_str(), "Cost: 100 Brimstone, you have 3734.");
+    ASSERT_STR_EQ(FormatDetailSectionSpoken(item, 4).c_str(), "Red Amber");
+    ASSERT_STR_EQ(FormatDetailSectionListSpoken(item, defKeys).c_str(),
+                  "Ctrl + 1: Description, Ctrl + 2: Quantity, Ctrl + 3: Cost, Ctrl + 4: Name.");
+
+    // Missing slot reports "<Label>: Not available here."
+    DetailSections noCost;
+    noCost.Set(1, Tr(MSTR_DSEC_DESCRIPTION), "Increases Defense.");
+    noCost.Set(2, Tr(MSTR_DSEC_QUANTITY),    "Tier 3");
+    noCost.Set(3, Tr(MSTR_DSEC_COST),        "");
+    noCost.Set(4, Tr(MSTR_DSEC_NAME),        "Shield");
+    ASSERT_STR_EQ(FormatDetailSectionSpoken(noCost, 3).c_str(), "Cost: Not available here.");
+
+    // Creature sheet layout with rebound Alt+1..4 keys
+    DetailSections crit;
+    crit.Set(1, Tr(MSTR_DSEC_IDENTITY), "Dread Hound, Level 15, Death, Hound.");
+    crit.Set(2, Tr(MSTR_DSEC_TRAITS),   "Innate Trait: Bloodlust: Attacks deal 30% more damage.");
+    crit.Set(3, Tr(MSTR_DSEC_STATS),    "Health 420, Attack 210, Intelligence 90, Defense 150, Speed 180.");
+    crit.Set(4, Tr(MSTR_DSEC_EXTRA),    "Artifact: Sword, Tier 5.");
+    std::string altKeys[4] = { "Alt + 1", "Alt + 2", "Alt + 3", "Alt + 4" };
+    ASSERT_STR_EQ(FormatDetailSectionListSpoken(crit, altKeys).c_str(),
+                  "Alt + 1: Identity, Alt + 2: Traits, Alt + 3: Stats, Alt + 4: Extra info.");
+    ASSERT_STR_EQ(FormatDetailSectionSpoken(crit, 3).c_str(),
+                  "Health 420, Attack 210, Intelligence 90, Defense 150, Speed 180.");
+
+    // Rebinding Detail Section 1..4 & List round-trips cleanly through INI
+    ModConfig cfg;
+    cfg.SetBinding(MOD_ACT_DETAIL_1,    { '1', false, false, true });
+    cfg.SetBinding(MOD_ACT_DETAIL_LIST, { '0', false, false, true });
+    std::string ini = SerializeModConfig(cfg);
+    ModConfig loaded;
+    ParseModConfig(ini, loaded);
+    ASSERT(loaded.keys[MOD_ACT_DETAIL_1]    == KeyBinding({ '1', false, false, true }));
+    ASSERT(loaded.keys[MOD_ACT_DETAIL_LIST] == KeyBinding({ '0', false, false, true }));
+    ASSERT((int)loaded.MatchPressed('1', false, false, true) == (int)MOD_ACT_DETAIL_1);
+    ASSERT((int)loaded.MatchPressed('0', false, false, true) == (int)MOD_ACT_DETAIL_LIST);
 }
 
 int main() {
@@ -4615,6 +4676,9 @@ int main() {
     printf("\n[Summoning Brazier & Decorations Menu Fixes]\n");
     RUN_TEST(summoning_brazier_newest_visible_instance_beyond_eight);
     RUN_TEST(decoration_menu_state_subheaders_nodes_and_star);
+
+    printf("\n[On-Demand Detail Sections (Ctrl+1..4, Ctrl+0)]\n");
+    RUN_TEST(detail_sections_item_and_creature_formatting_and_rebind);
 
     printf("\n=== Results: %d/%d passed", g_testsPassed, g_testsRun);
     if (g_testsFailed > 0) {

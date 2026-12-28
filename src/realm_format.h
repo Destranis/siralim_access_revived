@@ -2650,3 +2650,66 @@ static inline std::string DecMenuNodeId(const char* prefix, int state, int page,
 static inline bool DecMenuRowHasCurrentStar(const char* rawText) {
     return rawText && strstr(rawText, "[yellowstar]") != nullptr;
 }
+
+// ============================================================
+// On-Demand Detail Sections (Ctrl+1..4, Ctrl+0 — rebindable)
+// Lets players jump directly to a single section of long readouts:
+//   Items / Blacksmith / Enchanter / Artifacts / Shops:
+//     1 = Description / Tooltip, 2 = Quantity / Tier / Owner, 3 = Cost, 4 = Name
+//   Creature Sheets / Bestiary / Summoning Brazier / Battle Inspect / Stable / Level Match:
+//     1 = Identity (Name/Level/Class/Race/Personality), 2 = Traits, 3 = Stats, 4 = Extra info
+// ============================================================
+
+struct DetailSection {
+    std::string label;
+    std::string text;
+};
+
+struct DetailSections {
+    bool supported = false;
+    DetailSection slots[4]; // 0..3 correspond to Detail Section 1..4
+
+    void Set(int slot1Based, const std::string& label, const std::string& text) {
+        if (slot1Based < 1 || slot1Based > 4) return;
+        supported = true;
+        slots[slot1Based - 1].label = label;
+        slots[slot1Based - 1].text  = text;
+    }
+
+    bool HasAnyContent() const {
+        if (!supported) return false;
+        for (int i = 0; i < 4; ++i) {
+            if (!slots[i].text.empty()) return true;
+        }
+        return false;
+    }
+};
+
+// Format spoken output for a single detail section key (slot1Based = 1..4).
+static inline std::string FormatDetailSectionSpoken(const DetailSections& ds, int slot1Based) {
+    if (!ds.supported) return std::string(Tr(MSTR_DSEC_NONE_ON_SCREEN));
+    if (slot1Based < 1 || slot1Based > 4) return std::string(Tr(MSTR_DSEC_NOT_AVAIL));
+    const DetailSection& sec = ds.slots[slot1Based - 1];
+    if (!sec.text.empty()) return sec.text;
+    if (!sec.label.empty()) return sec.label + ": " + std::string(Tr(MSTR_DSEC_NOT_AVAIL));
+    return std::string(Tr(MSTR_DSEC_NOT_AVAIL));
+}
+
+// Format spoken output for "List detail sections on screen" (default Ctrl+0), using the user's
+// actual live keybinding names (keyNames[0..3] for Detail Section 1..4).
+static inline std::string FormatDetailSectionListSpoken(const DetailSections& ds,
+                                                        const std::string keyNames[4]) {
+    if (!ds.supported) return std::string(Tr(MSTR_DSEC_NONE_ON_SCREEN));
+    std::string out;
+    for (int i = 0; i < 4; ++i) {
+        if (ds.slots[i].label.empty() && ds.slots[i].text.empty()) continue;
+        if (!out.empty()) out += ", ";
+        std::string kn = (keyNames && !keyNames[i].empty())
+            ? keyNames[i]
+            : ("Ctrl + " + std::to_string(i + 1));
+        out += kn + ": " + ds.slots[i].label;
+    }
+    if (out.empty()) return std::string(Tr(MSTR_DSEC_NONE_ON_SCREEN));
+    out += ".";
+    return out;
+}

@@ -86,6 +86,20 @@ Party, Quests, Realm, and Menus:
 - Semicolon (;): Read the active menu or teleporter information panel
   (biome, god, enemy level, instability, realm properties, and resources)
 
+On-Demand Detail Sections (rebindable in F2 Mod Settings):
+Arrowing still reads everything in full. On screens with long readouts
+(Blacksmith, Enchanter, Inventory, Artifacts, Shops, Creature Sheets,
+Bestiary, Summoning Brazier, Battle Inspect, Level Match, Menagerie,
+and Fusion), you can jump straight to a single section at any time:
+- Ctrl + 1: Description / Tooltip (or Creature Identity: name, level,
+  class, race, personality)
+- Ctrl + 2: Quantity / Tier / Owner (or Creature Traits)
+- Ctrl + 3: Cost and owned currency (or Creature Stats in one block)
+- Ctrl + 4: Item Name (or Extra info: source, knowledge/mana, artifact,
+  spell gems, buffs/debuffs/minions)
+- Ctrl + 0: Announce which detail sections are available on the current
+  screen (speaks your actual rebound keys)
+
 Screen-Specific Reading Controls:
 - Tutorial popups: Up/Down (or W/S) steps paragraph by paragraph,
   Left/Home (or A) jumps to the full tutorial, Space/Right (or D)

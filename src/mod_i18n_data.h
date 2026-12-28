@@ -598,7 +598,22 @@ enum ModStrId {
     MSTR_ACT_MENU_INFO = 589,
     MSTR_ACT_DEBUG_TOGGLE = 590,
     MSTR_MODMENU_KEY_HEADER = 591,
-    MSTR_COUNT = 592
+    MSTR_ACT_DETAIL_1 = 592,
+    MSTR_ACT_DETAIL_2 = 593,
+    MSTR_ACT_DETAIL_3 = 594,
+    MSTR_ACT_DETAIL_4 = 595,
+    MSTR_ACT_DETAIL_LIST = 596,
+    MSTR_DSEC_DESCRIPTION = 597,
+    MSTR_DSEC_QUANTITY = 598,
+    MSTR_DSEC_COST = 599,
+    MSTR_DSEC_NAME = 600,
+    MSTR_DSEC_IDENTITY = 601,
+    MSTR_DSEC_TRAITS = 602,
+    MSTR_DSEC_STATS = 603,
+    MSTR_DSEC_EXTRA = 604,
+    MSTR_DSEC_NOT_AVAIL = 605,
+    MSTR_DSEC_NONE_ON_SCREEN = 606,
+    MSTR_COUNT = 607
 };
 
 static const char* const kModStrings[MSTR_COUNT][MOD_LANG_COUNT] = {
@@ -1194,6 +1209,21 @@ static const char* const kModStrings[MSTR_COUNT][MOD_LANG_COUNT] = {
     /* ACT_MENU_INFO */ { "Read Active Menu Info", "Lire le panneau d'infos du menu", "Leer panel de información del menú", "Aktive Menü-Infos vorlesen", "Leggi pannello info del menu", "Ler painel de informações do menu", "Actieve menu-info voorlezen", "Odczytaj panel informacji menu", "Aktif Menü Bilgisini Oku", "Инфопанель активного меню", "Інфопанель активного меню", "現在のメニュー情報を読み上げ", "활성 메뉴 정보 읽기", "朗讀目前選單資訊", "朗读当前菜单信息" },
     /* ACT_DEBUG_TOGGLE */ { "Toggle Debug Logging", "Activer/désactiver le journal de débogage", "Alternar registro de depuración", "Debug-Protokoll umschalten", "Attiva/disattiva log di debug", "Alternar registro de depuração", "Foutopsporingslogboek wisselen", "Przełącz dziennik debugowania", "Hata Ayıklama Günlüğünü Aç/Kapat", "Переключить журнал отладки", "Перемкнути журнал налагодження", "デバッグログの切り替え", "디버그 로그 전환", "切換除錯記錄", "切换调试日志" },
     /* MODMENU_KEY_HEADER */ { "Keybindings", "Raccourcis clavier", "Atajos de teclado", "Tastenbelegung", "Comandi", "Atalhos de teclado", "Sneltoetsen", "Skróty klawiszowe", "Tuş Atamaları", "Горячие клавиши", "Гарячі клавіші", "キー割り当て", "단축키", "快速鍵", "快捷键" },
+    /* ACT_DETAIL_1 */ { "Detail section 1 (Description or Identity)", "Section de détail 1 (Description ou Identité)", "Sección de detalle 1 (Descripción o Identidad)", "Detailbereich 1 (Beschreibung oder Identität)", "Sezione dettagli 1 (Descrizione o Identità)", "Seção de detalhes 1 (Descrição ou Identidade)", "Detailsectie 1 (Beschrijving of Identiteit)", "Sekcja szczegółów 1 (Opis lub Tożsamość)", "Ayrıntı bölümü 1 (Açıklama veya Kimlik)", "Раздел деталей 1 (Описание или Профиль)", "Розділ деталей 1 (Опис або Профіль)", "詳細セクション1（説明または基本情報）", "상세 항목 1 (설명 또는 기본 정보)", "詳細區塊 1（說明或基本資訊）", "详细区块 1（说明或基本信息）" },
+    /* ACT_DETAIL_2 */ { "Detail section 2 (Quantity or Traits)", "Section de détail 2 (Quantité ou Traits)", "Sección de detalle 2 (Cantidad o Rasgos)", "Detailbereich 2 (Menge oder Eigenschaften)", "Sezione dettagli 2 (Quantità o Tratti)", "Seção de detalhes 2 (Quantidade ou Traços)", "Detailsectie 2 (Aantal of Eigenschappen)", "Sekcja szczegółów 2 (Ilość lub Cechy)", "Ayrıntı bölümü 2 (Miktar veya Özellikler)", "Раздел деталей 2 (Количество или Черты)", "Розділ деталей 2 (Кількість або Риси)", "詳細セクション2（所持数または特性）", "상세 항목 2 (수량 또는 특성)", "詳細區塊 2（數量或特性）", "详细区块 2（数量或特性）" },
+    /* ACT_DETAIL_3 */ { "Detail section 3 (Cost or Stats)", "Section de détail 3 (Coût ou Stats)", "Sección de detalle 3 (Coste o Estadísticas)", "Detailbereich 3 (Kosten oder Werte)", "Sezione dettagli 3 (Costo o Statistiche)", "Seção de detalhes 3 (Custo ou Atributos)", "Detailsectie 3 (Kosten of Statistieken)", "Sekcja szczegółów 3 (Koszt lub Statystyki)", "Ayrıntı bölümü 3 (Maliyet veya İstatistikler)", "Раздел деталей 3 (Стоимость или Характеристики)", "Розділ деталей 3 (Вартість або Характеристики)", "詳細セクション3（コストまたはステータス）", "상세 항목 3 (비용 또는 능력치)", "詳細區塊 3（花費或屬性）", "详细区块 3（花费或属性）" },
+    /* ACT_DETAIL_4 */ { "Detail section 4 (Name or Extra info)", "Section de détail 4 (Nom ou Infos supplémentaires)", "Sección de detalle 4 (Nombre o Info adicional)", "Detailbereich 4 (Name oder Zusatzinfos)", "Sezione dettagli 4 (Nome o Info extra)", "Seção de detalhes 4 (Nome ou Info extra)", "Detailsectie 4 (Naam of Extra info)", "Sekcja szczegółów 4 (Nazwa lub Dodatkowe informacje)", "Ayrıntı bölümü 4 (Ad veya Ek bilgi)", "Раздел деталей 4 (Название или Дополнительно)", "Розділ деталей 4 (Назва або Додатково)", "詳細セクション4（名前または追加情報）", "상세 항목 4 (이름 또는 추가 정보)", "詳細區塊 4（名稱或額外資訊）", "详细区块 4（名称或额外信息）" },
+    /* ACT_DETAIL_LIST */ { "List detail sections on screen", "Lister les sections de détail à l'écran", "Listar secciones de detalle en pantalla", "Detailbereiche auf diesem Bildschirm auflisten", "Elenca sezioni dettagli sullo schermo", "Listar seções de detalhes na tela", "Detailsecties op dit scherm opsommen", "Wymień sekcje szczegółów na ekranie", "Ekrandaki ayrıntı bölümlerini listele", "Список разделов деталей на экране", "Список розділів деталей на екрані", "この画面の詳細セクション一覧", "현재 화면의 상세 항목 목록", "列出此畫面的詳細區塊", "列出此画面的详细区块" },
+    /* DSEC_DESCRIPTION */ { "Description", "Description", "Descripción", "Beschreibung", "Descrizione", "Descrição", "Beschrijving", "Opis", "Açıklama", "Описание", "Опис", "説明", "설명", "說明", "说明" },
+    /* DSEC_QUANTITY */ { "Quantity", "Quantité", "Cantidad", "Menge", "Quantità", "Quantidade", "Aantal", "Ilość", "Miktar", "Количество", "Кількість", "所持数", "수량", "數量", "数量" },
+    /* DSEC_COST */ { "Cost", "Coût", "Coste", "Kosten", "Costo", "Custo", "Kosten", "Koszt", "Maliyet", "Стоимость", "Вартість", "コスト", "비용", "花費", "花费" },
+    /* DSEC_NAME */ { "Name", "Nom", "Nombre", "Name", "Nome", "Nome", "Naam", "Nazwa", "Ad", "Название", "Назва", "名前", "이름", "名稱", "名称" },
+    /* DSEC_IDENTITY */ { "Identity", "Identité", "Identidad", "Identität", "Identità", "Identidade", "Identiteit", "Tożsamość", "Kimlik", "Профиль", "Профіль", "基本情報", "기본 정보", "基本資訊", "基本信息" },
+    /* DSEC_TRAITS */ { "Traits", "Traits", "Rasgos", "Eigenschaften", "Tratti", "Traços", "Eigenschappen", "Cechy", "Özellikler", "Черты", "Риси", "特性", "특성", "特性", "特性" },
+    /* DSEC_STATS */ { "Stats", "Stats", "Estadísticas", "Werte", "Statistiche", "Atributos", "Statistieken", "Statystyki", "İstatistikler", "Характеристики", "Характеристики", "ステータス", "능력치", "屬性", "属性" },
+    /* DSEC_EXTRA */ { "Extra info", "Infos supplémentaires", "Info adicional", "Zusatzinfos", "Info extra", "Info extra", "Extra info", "Dodatkowe informacje", "Ek bilgi", "Дополнительно", "Додатково", "追加情報", "추가 정보", "額外資訊", "额外信息" },
+    /* DSEC_NOT_AVAIL */ { "Not available here.", "Non disponible ici.", "No disponible aquí.", "Hier nicht verfügbar.", "Non disponibile qui.", "Não disponível aqui.", "Hier niet beschikbaar.", "Niedostępne tutaj.", "Burada mevcut değil.", "Здесь недоступно.", "Тут недоступно.", "ここでは利用できません。", "여기에서는 사용할 수 없습니다.", "此處無此資訊。", "此处无此信息。" },
+    /* DSEC_NONE_ON_SCREEN */ { "No detail sections on this screen.", "Aucune section de détail sur cet écran.", "No hay secciones de detalle en esta pantalla.", "Keine Detailbereiche auf diesem Bildschirm.", "Nessuna sezione dettagli su questa schermata.", "Nenhuma seção de detalhes nesta tela.", "Geen detailsecties op dit scherm.", "Brak sekcji szczegółów na tym ekranie.", "Bu ekranda ayrıntı bölümü yok.", "На этом экране нет разделов деталей.", "На цьому екрані немає розділів деталей.", "この画面には詳細セクションがありません。", "이 화면에는 상세 항목이 없습니다.", "此畫面沒有詳細區塊。", "此画面没有详细区块。" },
 };
 
 struct ModNamedTranslation {
