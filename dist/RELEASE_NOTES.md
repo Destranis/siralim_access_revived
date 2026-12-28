@@ -16,10 +16,10 @@ Press F1 in-game to hear all mod keys, or F2 to open Mod Settings. The README in
 
 ## What's new
 
-- **Rebindable on-demand detail sections (`Ctrl+1`–`Ctrl+4`, `Ctrl+0`):** Normal arrowing continues reading everything in full, and you can now jump straight to a single section of long readouts at any time. All 5 keys are rebindable in `F2` Mod Settings, persisted in `siralim_access_config.ini`, and localized across all 15 supported languages:
-  - **Blacksmith, Enchanter, Inventory, Artifacts, and Shops:** `Ctrl+1` reads Description / Tooltip (or Artifact stats & slots), `Ctrl+2` reads Quantity / Tier / Owner, `Ctrl+3` reads Cost and owned currency, and `Ctrl+4` reads the Item Name.
-  - **Creature Sheets, Bestiary, Summoning Brazier, Battle Inspect, Level Match, Menagerie, and Fusion:** `Ctrl+1` reads Identity (name, level, class, race, personality), `Ctrl+2` reads Traits, `Ctrl+3` reads Stats in one block, and `Ctrl+4` reads Extra info (source, knowledge/mana, artifact, spell gems, buffs/debuffs/minions).
-  - **`Ctrl+0`:** Lists which detail sections are available on the current screen, announcing your actual bound keys.
-  - Also fixed `siralim_access_config.ini` key parsing so bindings using the `0` key (such as `Ctrl+0`) save and reload properly.
-- **Fixed Summoning Brazier stopping speech after several opens:** The game creates a new `obj_library_beastiary` instance each time the Summoning Brazier is opened while leaving older hidden instances (`showme=0`) alive. The mod's previous 8-instance scan cap missed the visible instance starting on the 9th open; it now scans backwards from the newest instance so the Brazier (and multi-bookshelf Library rooms) keep reading reliably no matter how many times you open them.
-- **Fixed Decorations Menu not reading items:** `obj_decorationmenu` stores `menuSelected` as an array indexed by submenu `state` (`menuSelected[state]`), which previously locked speech onto item 1 (`Add Decoration`). The Decorations Menu now reads every item as you navigate, announces the `Add Decoration` and `Reset Castle Layout` submenus cleanly, speaks `"current"` on the active walk-speed option, and yields during Rename Castle text input.
+- **Quest targets in the point of interest scanner** (thanks to mojsior): `Ctrl+]` and `Ctrl+[` now
+  include a **Quest targets** category, right after All. The game shows no quest markers, so this
+  lists what your unfinished quests still need in the current realm: objects to collect or use,
+  enemies to defeat, portals and altars, and in the castle the people or stations a story quest points to.
+  - Enemies and a few plants and shells only show up while a quest needs them.
+  - When targets belong to more than one quest, each one is read with its quest name.
+  - The beacon follows targets that move, and stops when the target is gone (collected, defeated, or the quest is done).

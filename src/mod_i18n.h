@@ -136,7 +136,7 @@ static inline const char* TrClassName(int classIdx) {
     }
 }
 
-// Localized POI category name (0..5 = NPCs..Objects, <0 = All).
+// Localized POI category name (0..5 = NPCs..Objects, 6 = Quest targets, <0 = All).
 static inline const char* TrCategoryName(int catIdx) {
     switch (catIdx) {
         case 0: return Tr(MSTR_CAT_NPCS);
@@ -145,6 +145,7 @@ static inline const char* TrCategoryName(int catIdx) {
         case 3: return Tr(MSTR_CAT_EXITS);
         case 4: return Tr(MSTR_CAT_BREAKABLES);
         case 5: return Tr(MSTR_CAT_OBJECTS);
+        case 6: return Tr(MSTR_CAT_QUEST_TARGETS);
         default: return Tr(MSTR_CAT_ALL);
     }
 }

@@ -613,7 +613,8 @@ enum ModStrId {
     MSTR_DSEC_EXTRA = 604,
     MSTR_DSEC_NOT_AVAIL = 605,
     MSTR_DSEC_NONE_ON_SCREEN = 606,
-    MSTR_COUNT = 607
+    MSTR_CAT_QUEST_TARGETS = 607,
+    MSTR_COUNT = 608
 };
 
 static const char* const kModStrings[MSTR_COUNT][MOD_LANG_COUNT] = {
@@ -1224,6 +1225,7 @@ static const char* const kModStrings[MSTR_COUNT][MOD_LANG_COUNT] = {
     /* DSEC_EXTRA */ { "Extra info", "Infos supplémentaires", "Info adicional", "Zusatzinfos", "Info extra", "Info extra", "Extra info", "Dodatkowe informacje", "Ek bilgi", "Дополнительно", "Додатково", "追加情報", "추가 정보", "額外資訊", "额外信息" },
     /* DSEC_NOT_AVAIL */ { "Not available here.", "Non disponible ici.", "No disponible aquí.", "Hier nicht verfügbar.", "Non disponibile qui.", "Não disponível aqui.", "Hier niet beschikbaar.", "Niedostępne tutaj.", "Burada mevcut değil.", "Здесь недоступно.", "Тут недоступно.", "ここでは利用できません。", "여기에서는 사용할 수 없습니다.", "此處無此資訊。", "此处无此信息。" },
     /* DSEC_NONE_ON_SCREEN */ { "No detail sections on this screen.", "Aucune section de détail sur cet écran.", "No hay secciones de detalle en esta pantalla.", "Keine Detailbereiche auf diesem Bildschirm.", "Nessuna sezione dettagli su questa schermata.", "Nenhuma seção de detalhes nesta tela.", "Geen detailsecties op dit scherm.", "Brak sekcji szczegółów na tym ekranie.", "Bu ekranda ayrıntı bölümü yok.", "На этом экране нет разделов деталей.", "На цьому екрані немає розділів деталей.", "この画面には詳細セクションがありません。", "이 화면에는 상세 항목이 없습니다.", "此畫面沒有詳細區塊。", "此画面没有详细区块。" },
+    /* CAT_QUEST_TARGETS */ { "Quest targets", "Objectifs de quête", "Objetivos de misión", "Questziele", "Obiettivi missione", "Objetivos de missão", "Opdrachtdoelen", "Cele zadań", "Görev hedefleri", "Цели заданий", "Цілі завдань", "クエスト目標", "퀘스트 목표", "任務目標", "任务目标" },
 };
 
 struct ModNamedTranslation {
@@ -1255,7 +1257,7 @@ static const ModNamedTranslation kNpcTranslations[] = {
     { "Stinky", { "Stinky", "Puant", "Apestoso", "Stinky", "Puzzolente", "Fedido", "Stinky", "Śmierdziel", "Kokarca", "Вонючка", "Смердюк", "スティンキー", "스팅키", "臭臭", "臭臭" } },
 };
 
-static const int kRealmObjTranslationCount = 305;
+static const int kRealmObjTranslationCount = 314;
 static const ModNamedTranslation kRealmObjTranslations[] = {
     { "Alchemy", { "Alchemy", "Alchimie", "Alquimia", "Alchemie", "Alchimia", "Alquimia", "Alchemie", "Alchemia", "Simya", "Алхимия", "Алхімія", "錬金術", "연금술", "煉金術", "炼金术" } },
     { "Angel Shrine", { "Angel Shrine", "Sanctuaire angélique", "Santuario angelical", "Engelsschrein", "Santuario angelico", "Santuário angelical", "Engelenheiligdom", "Kapliczka anioła", "Melek Tapınağı", "Святилище ангела", "Святилище ангела", "天使の祠", "천사 성소", "天使神殿", "天使神殿" } },
@@ -1270,6 +1272,7 @@ static const ModNamedTranslation kRealmObjTranslations[] = {
     { "Bartender", { "Bartender", "Barman", "Cantinero", "Barkeeper", "Barista", "Barman", "Barman", "Barman", "Barmen", "Бармен", "Бармен", "バーテンダー", "바텐더", "酒保", "酒保" } },
     { "Battery", { "Battery", "Batterie", "Batería", "Batterie", "Batteria", "Bateria", "Batterij", "Bateria", "Pil", "Батарея", "Батарея", "バッテリー", "배터리", "電池", "电池" } },
     { "Bear Trap", { "Bear Trap", "Piège à ours", "Trampa para osos", "Bärenfalle", "Tagliola", "Armadilha de urso", "Berenklem", "Sidła na niedźwiedzie", "Ayı Tuzağı", "Медвежий капкан", "Ведмежий капкан", "トラバサミ", "곰 덫", "捕熊夾", "捕熊夹" } },
+    { "Berry Bush", { "Berry Bush", "Buisson à baies", "Arbusto de bayas", "Beerenstrauch", "Cespuglio di bacche", "Arbusto de bagas", "Bessenstruik", "Krzew jagodowy", "Böğürtlen Çalısı", "Ягодный куст", "Ягідний кущ", "ベリーの茂み", "열매 덤불", "漿果叢", "浆果丛" } },
     { "Big Candle", { "Big Candle", "Grande bougie", "Vela grande", "Große Kerze", "Grande candela", "Vela grande", "Grote kaars", "Wielka świeca", "Büyük Mum", "Большая свеча", "Велика свічка", "大きなロウソク", "큰 양초", "大蠟燭", "大蜡烛" } },
     { "Blood Altar", { "Blood Altar", "Autel de sang", "Altar de sangre", "Blutaltar", "Altare di sangue", "Altar de sangue", "Bloedaltaar", "Ołtarz krwi", "Kan Sunağı", "Алтарь крови", "Вівтар крові", "血の祭壇", "피의 제단", "鮮血祭壇", "鲜血祭坛" } },
     { "Bloodstain", { "Bloodstain", "Tache de sang", "Mancha de sangre", "Blutfleck", "Macchia di sangue", "Mancha de sangue", "Bloedvlek", "Plama krwi", "Kan Lekesi", "Кровавое пятно", "Кривава пляма", "血痕", "핏자국", "血跡", "血迹" } },
@@ -1316,6 +1319,7 @@ static const ModNamedTranslation kRealmObjTranslations[] = {
     { "Decor Arms", { "Decor Arms", "Armes décoratives", "Armas decorativas", "Dekorationswaffen", "Armi decorative", "Armas decorativas", "Decoratieve wapens", "Ozdobna broń", "Dekoratif Silahlar", "Декоративное оружие", "Декоративна зброя", "装飾武器", "장식 무기", "裝飾武器", "装饰武器" } },
     { "Demon Statue", { "Demon Statue", "Statue de démon", "Estatua de demonio", "Dämonenstatue", "Statua di demone", "Estátua de demônio", "Demonenstandbeeld", "Posąg demona", "İblis Heykeli", "Статуя демона", "Статуя демона", "悪魔の像", "악마 석상", "惡魔雕像", "恶魔雕像" } },
     { "Demonic", { "Demonic", "Démoniaque", "Demoníaco", "Dämonisch", "Demoniaco", "Demoníaco", "Demonisch", "Demoniczny", "Şeytani", "Демонический", "Демонічний", "悪魔的", "악마의", "惡魔之物", "恶魔之物" } },
+    { "Desert Flowers", { "Desert Flowers", "Fleurs du désert", "Flores del desierto", "Wüstenblumen", "Fiori del deserto", "Flores do deserto", "Woestijnbloemen", "Kwiaty pustynne", "Çöl Çiçekleri", "Пустынные цветы", "Пустельні квіти", "砂漠の花", "사막 꽃", "沙漠花朵", "沙漠花朵" } },
     { "Devils Nest", { "Devils Nest", "Nid du diable", "Nido del diablo", "Teufelsnest", "Nido del diavolo", "Ninho do diabo", "Duivelsnest", "Diabelskie gniazdo", "Şeytan Yuvası", "Гнездо дьявола", "Гніздо диявола", "悪魔の巣", "악마의 둥지", "惡魔巢穴", "恶魔巢穴" } },
     { "Divination Candle", { "Divination Candle", "Bougie de Divination", "Vela de Adivinación", "Wahrsagekerze", "Candela di Divinazione", "Vela de Adivinhação", "Waarzegkaars", "Świeca Wróżbiarska", "Kehanet Mumu", "Гадальная свеча", "Свічка Віщування", "占いの蝋燭", "예지력 양초", "占卜蠟燭", "占卜蜡烛" } },
     { "Door", { "Door", "Porte", "Puerta", "Tür", "Porta", "Porta", "Deur", "Drzwi", "Kapı", "Дверь", "Двері", "扉", "문", "門", "门" } },
@@ -1333,6 +1337,7 @@ static const ModNamedTranslation kRealmObjTranslations[] = {
     { "Effigy", { "Effigy", "Effigie", "Efigie", "Abbild", "Effigie", "Efígie", "Beeltenis", "Kukła", "Heykelcik", "Чучело", "Опудало", "人形", "인형", "雕像", "雕像" } },
     { "Egg", { "Egg", "Œuf", "Huevo", "Ei", "Uovo", "Ovo", "Ei", "Jajo", "Yumurta", "Яйцо", "Яйце", "卵", "알", "蛋", "蛋" } },
     { "Emblem", { "Emblem", "Emblème", "Emblema", "Emblem", "Emblema", "Emblema", "Embleem", "Emblemat", "Amblem", "Эмблема", "Емблема", "紋章", "문장", "徽章", "徽章" } },
+    { "Enemy", { "Enemy", "Ennemi", "Enemigo", "Gegner", "Nemico", "Inimigo", "Vijand", "Wróg", "Düşman", "Враг", "Ворог", "敵", "적군", "敵方", "敌方" } },
     { "Ephron", { "Ephron", "Ephron", "Ephron", "Ephron", "Ephron", "Ephron", "Ephron", "Ephron", "Ephron", "Эфрон", "Ефрон", "エフロン", "에프론", "艾弗隆", "艾弗隆" } },
     { "Erst", { "Erst", "Erst", "Erst", "Erst", "Erst", "Erst", "Erst", "Erst", "Erst", "Эрст", "Ерст", "エルスト", "에르스트", "艾斯特", "艾尔斯特" } },
     { "Ex-Bartender", { "Ex-Bartender", "Ex-barman", "Ex-cantinero", "Ex-Barkeeper", "Ex-barista", "Ex-barman", "Ex-barman", "Były barman", "Eski Barmen", "Бывший бармен", "Колишній бармен", "元バーテンダー", "전 바텐더", "前酒保", "前酒保" } },
@@ -1344,6 +1349,7 @@ static const ModNamedTranslation kRealmObjTranslations[] = {
     { "Flag", { "Flag", "Drapeau", "Bandera", "Flagge", "Bandiera", "Bandeira", "Vlag", "Flaga", "Bayrak", "Флаг", "Прапор", "旗", "깃발", "旗幟", "旗帜" } },
     { "Floating Stone", { "Floating Stone", "Pierre flottante", "Piedra flotante", "Schwebender Stein", "Pietra fluttuante", "Pedra flutuante", "Zwevende steen", "Lewitujący kamień", "Uçan Taş", "Парящий камень", "Ширяючий камінь", "浮遊石", "떠다니는 돌", "漂浮石", "漂浮石" } },
     { "Flute", { "Flute", "Flûte", "Flauta", "Flöte", "Flauto", "Flauta", "Fluit", "Flet", "Flüt", "Флейта", "Флейта", "笛", "플루트", "長笛", "长笛" } },
+    { "Flytrap", { "Flytrap", "Attrape-mouche", "Atrapamoscas", "Fliegenfalle", "Acchiappamosche", "Dioneia", "Vliegenvanger", "Muchołówka", "Sinekkapan", "Мухоловка", "Мухоловка", "ハエトリグサ", "파리지옥", "捕蠅草", "捕蝇草" } },
     { "Foreman", { "Foreman", "Contremaître", "Capataz", "Vorarbeiter", "Capocantiere", "Capataz", "Voorman", "Brygadzista", "Ustabaşı", "Прораб", "Виконроб", "現場監督", "감독관", "工頭", "工头" } },
     { "Forgotten Chest", { "Forgotten Chest", "Coffre oublié", "Cofre olvidado", "Vergessene Truhe", "Forziere dimenticato", "Baú esquecido", "Vergeten kist", "Zapomniana skrzynia", "Unutulmuş Sandık", "Забытый сундук", "Забута скриня", "忘れられた宝箱", "잊혀진 상자", "遺忘寶箱", "遗忘宝箱" } },
     { "Fortune", { "Fortune", "Fortune", "Fortuna", "Glück", "Fortuna", "Fortuna", "Fortuin", "Fortuna", "Şans", "Удача", "Удача", "幸運", "행운", "幸運", "幸运" } },
@@ -1381,6 +1387,7 @@ static const ModNamedTranslation kRealmObjTranslations[] = {
     { "House of Cards", { "House of Cards", "Château de cartes", "Castillo de naipes", "Kartenhaus", "Castello di carte", "Castelo de cartas", "Kaartenhuis", "Domek z kart", "İskambil Kulesi", "Карточный домик", "Картковий будиночок", "トランプタワー", "카드 집", "紙牌屋", "纸牌屋" } },
     { "Hunters Lodge", { "Hunters Lodge", "Pavillon de chasse", "Refugio de cazadores", "Jagdhütte", "Rifugio dei cacciatori", "Cabana de caçadores", "Jagershut", "Chata myśliwych", "Avcı Kulübesi", "Охотничий домик", "Мисливський будиночок", "狩人の小屋", "사냥꾼 오두막", "獵人小屋", "猎人小屋" } },
     { "Hut", { "Hut", "Hutte", "Cabaña", "Hütte", "Capanna", "Cabana", "Hut", "Chata", "Kulübe", "Хижина", "Хатина", "小屋", "오두막", "小屋", "小屋" } },
+    { "Hyacinth", { "Hyacinth", "Jacinthe", "Jacinto", "Hyazinthe", "Giacinto", "Jacinto", "Hyacint", "Hiacynt", "Sümbül", "Гиацинт", "Гіацинт", "ヒヤシンス", "히아신스", "風信子", "风信子" } },
     { "Ice Diamond", { "Ice Diamond", "Diamant de glace", "Diamante de hielo", "Eisdiamant", "Diamante di ghiaccio", "Diamante de gelo", "IJsdiamant", "Lodowy diament", "Buz Elması", "Ледяной алмаз", "Крижаний діамант", "氷のダイヤ", "얼음 다이아몬드", "冰鑽石", "冰钻石" } },
     { "Ichor", { "Ichor", "Ichor", "Icor", "Ichor", "Icore", "Icor", "Ichor", "Ichór", "İkor", "Ихор", "Іхор", "イコル", "이코르", "神血", "神血" } },
     { "Igloo", { "Igloo", "Igloo", "Iglú", "Iglu", "Igloo", "Iglu", "Iglo", "Igloo", "İglo", "Иглу", "Іглу", "イグルー", "이글루", "冰屋", "冰屋" } },
@@ -1398,6 +1405,7 @@ static const ModNamedTranslation kRealmObjTranslations[] = {
     { "Knight", { "Knight", "Chevalier", "Caballero", "Ritter", "Cavaliere", "Cavaleiro", "Ridder", "Rycerz", "Şövalye", "Рыцарь", "Лицар", "騎士", "기사", "騎士", "骑士" } },
     { "Large Chest", { "Large Chest", "Grand coffre", "Cofre grande", "Große Truhe", "Forziere grande", "Baú grande", "Grote kist", "Duża skrzynia", "Büyük Sandık", "Большой сундук", "Велика скриня", "大きな宝箱", "큰 상자", "大寶箱", "大宝箱" } },
     { "Large Gem Chest", { "Large Gem Chest", "Grand coffre de gemmes", "Cofre grande de gemas", "Große Edelsteintruhe", "Grande forziere di gemme", "Baú grande de gemas", "Grote edelsteenkist", "Duża skrzynia klejnotów", "Büyük Mücevher Sandığı", "Большой сундук самоцветов", "Велика скриня самоцвітів", "大きな宝石箱", "큰 보석 상자", "大型寶石箱", "大型宝石箱" } },
+    { "Large Mushroom", { "Large Mushroom", "Grand champignon", "Hongo grande", "Großer Pilz", "Fungo grande", "Cogumelo grande", "Grote paddenstoel", "Duży grzyb", "Büyük Mantar", "Большой гриб", "Великий гриб", "大きなキノコ", "큰 버섯", "大蘑菇", "大蘑菇" } },
     { "Large Slot Machine", { "Large Slot Machine", "Grande machine à sous", "Tragamonedas grande", "Großer Spielautomat", "Slot machine grande", "Caça-níqueis grande", "Grote gokautomaat", "Duży automat do gry", "Büyük Slot Makinesi", "Большой игровой автомат", "Великий ігровий автомат", "大型スロットマシン", "대형 슬롯 머신", "大型老虎機", "大型老虎机" } },
     { "Lavender", { "Lavender", "Lavande", "Lavender", "Lavendel", "Lavanda", "Lavanda", "Lavendel", "Lawenda", "Lavender", "Лаванда", "Лаванда", "ラベンダー", "라벤더", "薰衣草", "薰衣草羊" } },
     { "Legendary Materials", { "Legendary Materials", "Matériaux légendaires", "Materiales legendarios", "Legendäre Materialien", "Materiali leggendari", "Materiais lendários", "Legendarische materialen", "Legendarne materiały", "Efsanevi Malzemeler", "Легендарные материалы", "Легендарні матеріали", "伝説素材", "전설 재료", "傳說材料", "传说材料" } },
@@ -1502,6 +1510,7 @@ static const ModNamedTranslation kRealmObjTranslations[] = {
     { "Shrine", { "Shrine", "Sanctuaire", "Santuario", "Schrein", "Santuario", "Santuário", "Heiligdom", "Kapliczka", "Tapınak", "Святилище", "Святилище", "祠", "성소", "神殿", "神殿" } },
     { "Sigil", { "Sigil", "Sceau", "Sello", "Siegel", "Sigillo", "Selo", "Zegel", "Pieczęć", "Mühür", "Печать", "Печатка", "印章", "인장", "印記", "印记" } },
     { "Siralim Mage", { "Siralim Mage", "Mage de Siralim", "Mago de Siralim", "Siralim-Magier", "Mago di Siralim", "Mago de Siralim", "Siralim-magiër", "Mag Siralim", "Siralim Büyücüsü", "Маг Сиралима", "Маг Сіраліма", "シラリムの魔道士", "시랄림 마법사", "西拉林法師", "西拉林法师" } },
+    { "Skull", { "Skull", "Crâne", "Cráneo", "Schädel", "Teschio", "Crânio", "Schedel", "Czaszka", "Kafatası", "Череп", "Череп", "頭蓋骨", "두개골", "頭骨", "头骨" } },
     { "Skull Pile", { "Skull Pile", "Tas de crânes", "Montón de cráneos", "Schädelhaufen", "Mucchio di teschi", "Pilha de crânios", "Schedelhoop", "Stos czaszek", "Kafatası Yığını", "Груда черепов", "Купа черепів", "頭蓋骨の山", "해골 더미", "骷髏堆", "骷髅堆" } },
     { "Slot Machine", { "Slot Machine", "Machine à sous", "Tragamonedas", "Spielautomat", "Slot machine", "Caça-níqueis", "Gokautomaat", "Automat do gry", "Slot Makinesi", "Игровой автомат", "Ігровий автомат", "スロットマシン", "슬롯 머신", "吃角子老虎機", "老虎机" } },
     { "Small Mushroom", { "Small Mushroom", "Petit champignon", "Hongo pequeño", "Kleiner Pilz", "Piccolo fungo", "Cogumelo pequeno", "Kleine paddenstoel", "Mały grzyb", "Küçük Mantar", "Маленький гриб", "Маленький гриб", "小さなキノコ", "작은 버섯", "小蘑菇", "小蘑菇" } },
@@ -1514,6 +1523,7 @@ static const ModNamedTranslation kRealmObjTranslations[] = {
     { "Spider Eggs", { "Spider Eggs", "Œufs d'araignée", "Huevos de araña", "Spinneneier", "Uova di ragno", "Ovos de aranha", "Spinneneieren", "Jaja pająka", "Örümcek Yumurtaları", "Паучьи яйца", "Павучі яйця", "クモの卵", "거미 알", "蜘蛛卵", "蜘蛛卵" } },
     { "Spider Shrine", { "Spider Shrine", "Sanctuaire araignée", "Santuario araña", "Spinnenschrein", "Santuario ragno", "Santuário aranha", "Spinnenheiligdom", "Kapliczka pająka", "Örümcek Tapınağı", "Святилище паука", "Святилище павука", "クモの祠", "거미 성소", "蜘蛛神殿", "蜘蛛神殿" } },
     { "Spiderling", { "Spiderling", "Jeune araignée", "Arañita", "Spinnling", "Ragnetto", "Aranhazinha", "Spinnetje", "Pajączek", "Yavru Örümcek", "Паучок", "Павучок", "子グモ", "새끼 거미", "幼蛛", "幼蛛" } },
+    { "Spiral Shell", { "Spiral Shell", "Coquillage en spirale", "Concha en espiral", "Spiralmuschel", "Conchiglia a spirale", "Concha espiral", "Spiraalschelp", "Spiralna muszla", "Sarmal Kabuk", "Спиральная раковина", "Спіральна мушля", "巻き貝", "나선형 조개", "螺旋貝殼", "螺旋贝壳" } },
     { "Spire", { "Spire", "Flèche", "Aguja", "Turmspitze", "Guglia", "Pináculo", "Spits", "Iglica", "Kule", "Шпиль", "Шпиль", "尖塔", "첨탑", "尖塔", "尖塔" } },
     { "Spirit Shrine", { "Spirit Shrine", "Sanctuaire des esprits", "Santuario de espíritus", "Geisterschrein", "Santuario degli spiriti", "Santuário dos espíritos", "Geestenheiligdom", "Kapliczka duchów", "Ruh Tapınağı", "Святилище духов", "Святилище духів", "精霊の祠", "영혼 성소", "靈魂神殿", "灵魂神殿" } },
     { "Splat", { "Splat", "Éclaboussure", "Mancha", "Klecks", "Macchia", "Mancha", "Vlek", "Plama", "Leke", "Клякса", "Пляма", "しみ", "얼룩", "污漬", "污渍" } },
@@ -1523,6 +1533,7 @@ static const ModNamedTranslation kRealmObjTranslations[] = {
     { "Statue", { "Statue", "Statue", "Estatua", "Statue", "Statua", "Estátua", "Standbeeld", "Posąg", "Heykel", "Статуя", "Статуя", "像", "석상", "雕像", "雕像" } },
     { "Stoyakoff", { "Stoyakoff", "Stoyakoff", "Stoyakoff", "Stoyakoff", "Stoyakoff", "Stoyakoff", "Stoyakoff", "Stoyakoff", "Stoyakoff", "Стоякофф", "Стоякофф", "ストヤコフ", "스토야코프", "斯托亞科夫", "斯托亚科夫" } },
     { "Sun Orb", { "Sun Orb", "Orbe solaire", "Orbe solar", "Sonnenkugel", "Globo solare", "Orbe solar", "Zonnebol", "Kula słońca", "Güneş Küresi", "Солнечная сфера", "Сонячна сфера", "太陽のオーブ", "태양 오브", "太陽寶珠", "太阳宝珠" } },
+    { "Sunflower", { "Sunflower", "Tournesol", "Girasol", "Sonnenblume", "Girasole", "Girassol", "Zonnebloem", "Słonecznik", "Ayçiçeği", "Подсолнух", "Соняшник", "ひまわり", "해바라기", "向日葵", "向日葵" } },
     { "Supplies", { "Supplies", "Provisions", "Suministros", "Vorräte", "Provviste", "Suprimentos", "Voorraden", "Zapasy", "Erzak", "Припасы", "Припаси", "物資", "보급품", "補給品", "补给品" } },
     { "Tavern Merchant", { "Tavern Merchant", "Marchand de taverne", "Mercader de taberna", "Tavernenhändler", "Mercante della taverna", "Mercador da taverna", "Tavernekoopman", "Kupiec z tawerny", "Han Tüccarı", "Торговец в таверне", "Торговець у таверні", "酒場の商人", "선술집 상인", "酒館商人", "酒馆商人" } },
     { "Tavern Patron", { "Tavern Patron", "Client de la taverne", "Cliente de la taberna", "Tavernengast", "Cliente della taverna", "Freguês da taverna", "Tavernegast", "Gość tawerny", "Han Müşterisi", "Посетитель таверны", "Відвідувач таверни", "酒場の客", "선술집 손님", "酒館顧客", "酒馆顾客" } },

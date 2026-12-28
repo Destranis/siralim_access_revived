@@ -18,8 +18,9 @@
 #include "mod_config.h"
 
 namespace realm_obj_test {
-enum POICategory { CAT_NPC = 0, CAT_CHEST, CAT_SHRINE, CAT_PORTAL, CAT_BREAKABLE, CAT_OBJECT, CAT_COUNT };
+enum POICategory { CAT_NPC = 0, CAT_CHEST, CAT_SHRINE, CAT_PORTAL, CAT_BREAKABLE, CAT_OBJECT, CAT_QUEST, CAT_COUNT };
 #include "realm_objects.h"
+#include "quest_targets.h"
 }
 
 // ============================================================
@@ -3831,6 +3832,91 @@ TEST(realm_objects_integrity_and_i18n_coverage) {
     SetModLanguageByCode("en");
 }
 
+TEST(quest_target_tables_are_consistent) {
+    using namespace realm_obj_test;
+    for (int i = 0; i < NUM_QUEST_TARGET_DEFS; i++) {
+        const QuestTargetDef& def = g_questTargetDefs[i];
+        ASSERT(def.questId >= 0);
+        // Every target must be an object the scanner knows, or it could never be listed
+        int known = 0;
+        for (int k = 0; k < NUM_STATIC_POI_DEFS; k++) if (strcmp(g_staticPoiDefs[k].objName, def.objName) == 0) known++;
+        for (int k = 0; k < NUM_QUEST_ONLY_OBJ_DEFS; k++) if (strcmp(g_questOnlyObjDefs[k].objName, def.objName) == 0) known++;
+        if (known != 1) printf("%s ", def.objName);
+        ASSERT_INT_EQ(known, 1);
+        for (int j = i + 1; j < NUM_QUEST_TARGET_DEFS; j++) {
+            ASSERT(def.questId != g_questTargetDefs[j].questId || strcmp(def.objName, g_questTargetDefs[j].objName) != 0);
+        }
+    }
+    for (int i = 0; i < NUM_QUEST_ONLY_OBJ_DEFS; i++) {
+        bool used = false, translated = false;
+        for (int k = 0; k < NUM_QUEST_TARGET_DEFS; k++) {
+            if (strcmp(g_questTargetDefs[k].objName, g_questOnlyObjDefs[i].objName) == 0) used = true;
+        }
+        for (int k = 0; k < kRealmObjTranslationCount; k++) {
+            if (ModAsciiEqI(kRealmObjTranslations[k].keyEn, g_questOnlyObjDefs[i].displayName)) translated = true;
+        }
+        ASSERT(used);
+        ASSERT(translated);
+    }
+}
+
+TEST(quest_target_matching) {
+    using namespace realm_obj_test;
+    ResolveQuestObjIndex("obj_alchemy", 9001);
+    ResolveQuestObjIndex("obj_enemy", 9002);
+    ResolveQuestObjIndex("obj_resource", 9003);
+    auto always = [](QuestTargetNeed) { return true; };
+    auto never = [](QuestTargetNeed) { return false; };
+
+    const int alchemy[] = { 26 };
+    ASSERT_INT_EQ(FindQuestForObject(9001, alchemy, 1, never), 26);   // no condition to check
+    ASSERT_INT_EQ(FindQuestForObject(9001, alchemy, 0, always), QUEST_NONE);   // no active quests
+    ASSERT_INT_EQ(FindQuestForObject(9002, alchemy, 1, always), QUEST_NONE);   // other object
+    ASSERT_INT_EQ(FindQuestForObject(-1, alchemy, 1, always), QUEST_NONE);     // unresolved table rows do not match
+
+    const int mixed[] = { 26, 95 };
+    ASSERT_INT_EQ(FindQuestForObject(9003, mixed, 2, never), 95);
+
+    // Nemesis quest: only nemesis enemies. Kill quest: every enemy, also when both are active.
+    const int nemesis[] = { 281 };
+    auto isNemesis = [](QuestTargetNeed n) { return n == QT_NEMESIS; };
+    ASSERT_INT_EQ(FindQuestForObject(9002, nemesis, 1, isNemesis), 281);
+    ASSERT_INT_EQ(FindQuestForObject(9002, nemesis, 1, never), QUEST_NONE);
+    const int both[] = { 281, 17 };
+    ASSERT_INT_EQ(FindQuestForObject(9002, both, 2, never), 17);
+
+    // Castle: Everett, and the Teleportation Shrine for travel, altar and boss quests
+    const int everett[] = { 344 }, travel[] = { 358 }, altar[] = { 359 }, boss[] = { 360 };
+    ASSERT_INT_EQ(FindQuestForDecoration(QUEST_DID_EVERETT, everett, 1), 344);
+    ASSERT_INT_EQ(FindQuestForDecoration(QUEST_DID_TELESHRINE, everett, 1), QUEST_NONE);
+    ASSERT_INT_EQ(FindQuestForDecoration(QUEST_DID_TELESHRINE, travel, 1), 358);
+    ASSERT_INT_EQ(FindQuestForDecoration(QUEST_DID_TELESHRINE, altar, 1), 359);
+    ASSERT_INT_EQ(FindQuestForDecoration(QUEST_DID_TELESHRINE, boss, 1), 360);
+
+    ASSERT(QuestNeedsTargets(26, 2, 5));
+    ASSERT(!QuestNeedsTargets(26, 5, 5));
+    ASSERT(QuestNeedsTargets(344, 0, 0));    // story quests have no counter
+    ASSERT(QuestNeedsTargets(0, 0, 5));      // quest 0 is a real quest
+    ASSERT(!QuestNeedsTargets(QUEST_NONE, 0, 5));
+    const int kill[] = { 0 };
+    ASSERT_INT_EQ(FindQuestForObject(9002, kill, 1, never), 0);
+
+    // obj_boss: the battle type decides between a story boss and the boss behind a portal
+    ResolveQuestObjIndex("obj_boss", 9004);
+    const int bosses[] = { 360, 459, 450, 451 };
+    auto bossOfType = [](int btype) { return [btype](QuestTargetNeed n) { return QuestBossType(n) == btype; }; };
+    ASSERT_INT_EQ(FindQuestForObject(9004, bosses, 4, bossOfType(36)), 360);
+    ASSERT_INT_EQ(FindQuestForObject(9004, bosses, 4, bossOfType(16)), 459);
+    ASSERT_INT_EQ(FindQuestForObject(9004, bosses, 4, bossOfType(38)), 450);
+    ASSERT_INT_EQ(FindQuestForObject(9004, bosses, 4, bossOfType(88)), 451);
+    ASSERT_INT_EQ(FindQuestForObject(9004, bosses, 4, bossOfType(93)), QUEST_NONE);
+
+    SetModLanguageByCode("pl");
+    ASSERT_STR_EQ(TrCategoryName(CAT_QUEST), "Cele zada\xc5\x84");
+    SetModLanguageByCode("en");
+    ASSERT_STR_EQ(TrCategoryName(CAT_QUEST), "Quest targets");
+}
+
 TEST(mod_i18n_all_tables_complete_15_langs) {
     ASSERT_INT_EQ(MOD_LANG_COUNT, 15);
     ASSERT(MSTR_COUNT >= 500);
@@ -4654,6 +4740,8 @@ int main() {
 
     printf("\n[15-Language Mod Localization (mod_i18n)]\n");
     RUN_TEST(realm_objects_integrity_and_i18n_coverage);
+    RUN_TEST(quest_target_tables_are_consistent);
+    RUN_TEST(quest_target_matching);
     RUN_TEST(mod_i18n_all_tables_complete_15_langs);
     RUN_TEST(mod_i18n_language_switching_and_lookups);
     RUN_TEST(mod_i18n_localized_realm_format_helpers);

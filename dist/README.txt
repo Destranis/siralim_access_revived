@@ -64,8 +64,11 @@ Navigation and Exploration (active during overworld/dungeon movement):
 - Left bracket ([): Same, for the previous point of interest
 - Minus (-): Navigate to the closest point of interest in the
   current category
-- Ctrl + Right bracket (Ctrl+]): Next category filter (All, Exits,
-  NPCs, Chests, ...). Changing the category stops navigation.
+- Ctrl + Right bracket (Ctrl+]): Next category filter (All, Quest
+  targets, Exits, NPCs, Chests, ...). Changing the category stops
+  navigation. Quest targets lists what your unfinished quests need:
+  objects to collect or use, enemies to defeat, portals, altars, and
+  the people to talk to in the castle.
 - Ctrl + Left bracket (Ctrl+[): Previous category filter
 - Backslash (\): Re-announce the current point of interest, its
   distance and direction, and which way you are facing
