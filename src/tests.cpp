@@ -4223,6 +4223,58 @@ TEST(mod_config_beacon_volume_formatting) {
     SetModLanguageByCode("en");
 }
 
+TEST(summoning_brazier_newest_visible_instance_beyond_eight) {
+    // Reproduces the 9th-open Summoning Brazier leak: 8 hidden instances (0..7) + 1 visible (8).
+    int probes = 0;
+    int idx9 = SelectNewestVisibleIndex(9, 512, [&](int n) { probes++; return n == 8; });
+    ASSERT_INT_EQ(idx9, 8);
+    ASSERT_INT_EQ(probes, 1); // Found on first probe scanning backwards from newest
+
+    // Still works after 600 leaked instances (beyond maxScan=512), still O(1) for newest
+    probes = 0;
+    int idx600 = SelectNewestVisibleIndex(600, 512, [&](int n) { probes++; return n == 599; });
+    ASSERT_INT_EQ(idx600, 599);
+    ASSERT_INT_EQ(probes, 1);
+
+    // Older visible instance (e.g. bookshelf obj_library at index 0 among 12 instances)
+    int idxOld = SelectNewestVisibleIndex(12, 512, [](int n) { return n == 0; });
+    ASSERT_INT_EQ(idxOld, 0);
+
+    // Prefers newest visible if multiple ever have showme=1
+    int idxBoth = SelectNewestVisibleIndex(15, 512, [](int n) { return n == 2 || n == 11; });
+    ASSERT_INT_EQ(idxBoth, 11);
+
+    // None visible -> -1
+    ASSERT_INT_EQ(SelectNewestVisibleIndex(20, 512, [](int) { return false; }), -1);
+    ASSERT_INT_EQ(SelectNewestVisibleIndex(0, 512, [](int) { return true; }), -1);
+}
+
+TEST(decoration_menu_state_subheaders_nodes_and_star) {
+    // Verified state values: 0 = Main, 1 = Add Decoration, 3 = Reset Castle Layout
+    ASSERT(DecMenuStateSubheaderKey(0) == nullptr);
+    ASSERT_STR_EQ(DecMenuStateSubheaderKey(1), "L_MENU_DEC_ADD_DECORATION");
+    ASSERT_STR_EQ(DecMenuStateSubheaderFallback(1), "Add Decoration");
+    ASSERT(DecMenuStateSubheaderKey(2) == nullptr);
+    ASSERT_STR_EQ(DecMenuStateSubheaderKey(3), "L_MENU_DEC_RESETCASTLE");
+    ASSERT_STR_EQ(DecMenuStateSubheaderFallback(3), "Reset Castle Layout");
+
+    // Distinct structural node IDs across state transitions even when both cursors are on slot 1
+    std::string mainSlot1 = DecMenuNodeId("decm:", 0, 1, 1, 15);
+    std::string addSlot1  = DecMenuNodeId("decm:", 1, 1, 1, 14);
+    std::string rstSlot1  = DecMenuNodeId("decm:", 3, 1, 1, 2);
+    ASSERT_STR_EQ(mainSlot1.c_str(), "decm:0:1:1");
+    ASSERT_STR_EQ(addSlot1.c_str(),  "decm:1:1:1");
+    ASSERT_STR_EQ(rstSlot1.c_str(),  "decm:3:1:1");
+    ASSERT(mainSlot1 != addSlot1);
+    ASSERT(mainSlot1 != rstSlot1);
+    ASSERT_STR_EQ(DecMenuNodeId("decm:", 1, 1, 1, 0).c_str(), "decm:1:empty");
+
+    // Walk-speed active indicator detection
+    ASSERT(DecMenuRowHasCurrentStar("[decor_speedup] Double Walk Speed[yellowstar]"));
+    ASSERT(!DecMenuRowHasCurrentStar("[decor_slowdownG] Normal Walk Speed"));
+    ASSERT(!DecMenuRowHasCurrentStar(nullptr));
+}
+
 int main() {
     printf("=== Siralim Ultimate Accessibility Proxy Tests ===\n\n");
 
@@ -4559,6 +4611,10 @@ int main() {
     RUN_TEST(mod_config_defaults_and_roundtrip_ini);
     RUN_TEST(mod_config_conflict_resolution_and_matching);
     RUN_TEST(mod_config_beacon_volume_formatting);
+
+    printf("\n[Summoning Brazier & Decorations Menu Fixes]\n");
+    RUN_TEST(summoning_brazier_newest_visible_instance_beyond_eight);
+    RUN_TEST(decoration_menu_state_subheaders_nodes_and_star);
 
     printf("\n=== Results: %d/%d passed", g_testsPassed, g_testsRun);
     if (g_testsFailed > 0) {

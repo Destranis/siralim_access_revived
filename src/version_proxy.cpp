@@ -2083,24 +2083,31 @@ static double GetInstanceId(CInstance* self, CInstance* other, int objIdx) {
     memset(&instR, 0, sizeof(instR));
     g_fn_instance_find(instR, self, other, 2, findArgs);
     double first = RValueToDouble(instR);
-    // obj_library_beastiary can exist more than once (the castle's Summoning Brazier instance stays
-    // alive hidden with showme=0, and the Bestiary menu creates its own). Prefer the VISIBLE one, so
-    // the screen never reads (or gives up on) a hidden instance while the real one is on screen.
-    if (count > 1 && objIdx == g_objIdx_beastiary && g_fn_variable_instance_get) {
-        for (int n = 0; n < count && n < 8; n++) {
+    // obj_library_beastiary and obj_library can exist more than once with showme=0:
+    // scr_DecorationInteract creates a new obj_library_beastiary on every Summoning Brazier open
+    // without destroying previous hidden instances, and rooms can hold multiple obj_library
+    // bookshelves. Scan backwards from newest (count-1) so a freshly opened Brazier is found
+    // immediately even after 8+ opens, while still finding older toggled instances.
+    if (count > 1 && (objIdx == g_objIdx_beastiary || objIdx == g_objIdx_library) && g_fn_variable_instance_get) {
+        double visibleCand = -1;
+        int found = SelectNewestVisibleIndex(count, 512, [&](int n) -> bool {
             MakeRealRValue(&findArgs[1], (double)n);
             memset(&instR, 0, sizeof(instR));
             g_fn_instance_find(instR, self, other, 2, findArgs);
             double cand = RValueToDouble(instR);
-            if (cand <= 0) continue;
+            if (cand <= 0) return false;
             RValue ga[2]; MakeRealRValue(&ga[0], cand);
             RefString ref; MakeStringRValue(&ga[1], &ref, "showme");
             RValue v; memset(&v, 0, sizeof(v));
             g_fn_variable_instance_get(v, self, other, 2, ga);
             int k = v.kind & 0x1F;
-            if ((k == KIND_REAL || k == KIND_INT32 || k == KIND_INT64 || k == KIND_BOOL) && RValueToDouble(v) > 0)
-                return cand;
-        }
+            if ((k == KIND_REAL || k == KIND_INT32 || k == KIND_INT64 || k == KIND_BOOL) && RValueToDouble(v) > 0) {
+                visibleCand = cand;
+                return true;
+            }
+            return false;
+        });
+        if (found >= 0 && visibleCand > 0) return visibleCand;
     }
     return first;
 }
@@ -15001,30 +15008,115 @@ static void VendorBuild(B5Screen* S, double id, graph::GraphBuilder& b) {
 static std::string VendorNode(B5Screen* S, double id) { return B5PageNode(S, VendorPage(id)); }
 
 // ------------------------------------------------------------
-// Decorations Menu (obj_decorationmenu, Layer 15): menuText paged (menuSelected / pageSelected /
-// itemsperpage / itemsonpage). state 1 = main menu, 2 = Add Decoration categories, 3 = reset
-// confirm. Choosing a category opens obj_declist, a style opens obj_decstyler (both above).
+// Decorations Menu (obj_decorationmenu, Layer 15):
+// Verified from obj_decorationmenu_Create_0/Step_0/Draw_64/KeyPress_81:
+//   state 0 = main menu (15 items), state 1 = Add Decoration categories (14 items),
+//   state 3 = Reset Castle Layout confirm (2 items).
+//   menuSelected is a 1D ARRAY indexed by state (menuSelected[state], 1-based)!
+//   menuText[0] holds the item count, menuText[1..count] hold the row strings.
+// Choosing a category opens obj_declist (Layer 16), a style opens obj_decstyler (Layer 16),
+// Rename Castle opens obj_input (yielded).
 // ------------------------------------------------------------
+static int DecMenuSel(double id) {
+    int state = B6InstInt(id, "state", 0);
+    if (state < 0) state = 0;
+    RValue arr, el;
+    if (ReadInstanceArray(id, "menuSelected", arr) && arr.kind == KIND_ARRAY &&
+        ReadArrayElement(arr, state, el)) {
+        int s = (int)RvNumber(el, 1.0);
+        return s >= 1 ? s : 1;
+    }
+    int s = (int)ReadInstanceReal(g_savedSelf, g_savedOther, id, "menuSelected", 1.0);
+    return s >= 1 ? s : 1;
+}
+
 static Batch4Page DecMenuPage(double id) {
-    return Batch4ReadPage(id, "menuSelected", "pageSelected", "itemsperpage", "itemsonpage");
+    Batch4Page p = Batch4ReadPage(id, "menuSelected", "pageSelected", "itemsperpage", "itemsonpage");
+    p.sel = DecMenuSel(id);
+    // Step_0 updates menuText[0] immediately when switching states (15 / 14 / 2) before Draw_64
+    // refreshes itemsonpage; keep onPage in sync on single-page menus so stale counts never leak.
+    RValue arr, e0;
+    if (ReadInstanceArray(id, "menuText", arr) && arr.kind == KIND_ARRAY &&
+        ReadArrayElement(arr, 0, e0)) {
+        int total = (int)RvNumber(e0, 0.0);
+        if (total > 0 && total <= 60 && p.page == 1 && total <= p.perPage) {
+            p.onPage = total;
+            p.pages = 1;
+        }
+    }
+    if (p.onPage > 0 && p.sel > p.onPage) p.sel = p.onPage;
+    return p;
 }
 
 static std::string DecMenuRow(B5Screen*, double id, const Batch4Page& p, int slot, bool) {
+    bool isCurrent = false;
+    RValue arr, el;
+    if (ReadInstanceArray(id, "menuText", arr) && arr.kind == KIND_ARRAY &&
+        ReadArrayElement(arr, (p.page - 1) * p.perPage + slot, el) && (el.kind & 0x1F) == KIND_STRING) {
+        isCurrent = DecMenuRowHasCurrentStar(RValueToString(el));
+    }
     std::string t = B7PagedText(id, "menuText", p, slot);
-    return EndWithPeriod(t.empty() ? TrFmt(MSTR_OPTION_NUM, std::to_string(slot)) : t);
+    if (t.empty()) t = TrFmt(MSTR_OPTION_NUM, std::to_string(slot));
+    if (isCurrent) {
+        std::vector<std::string> tags;
+        tags.push_back(Tr(MSTR_WORD_CURRENT));
+        return FormatB5Row(t, tags, std::string());
+    }
+    return EndWithPeriod(t);
 }
 
 static void DecMenuBuild(B5Screen* S, double id, graph::GraphBuilder& b) {
-    int state = B6InstInt(id, "state", 1);
+    int state = B6InstInt(id, "state", 0);
+    Batch4Page p = DecMenuPage(id);
     std::string hdr = EndWithPeriod(B5Lcz("L_MENU_DEC_HEADER", "Decorations Menu"));
-    if (state == 2) hdr += " " + EndWithPeriod(B5Lcz("L_MENU_DEC_ADD_DECORATION", "Add Decoration"));
-    if (state == 3) hdr += " " + EndWithPeriod(B5Lcz("L_MENU_DEC_RESETCASTLE", "Reset Castle Layout"));
+    const char* subKey = DecMenuStateSubheaderKey(state);
+    if (subKey) hdr += " " + EndWithPeriod(B5Lcz(subKey, DecMenuStateSubheaderFallback(state)));
     b.PushContext(hdr);
-    B5BuildPaged(S, b, id, DecMenuPage(id), "menuSelected", "pageSelected", Tr(MSTR_NO_OPTIONS), DecMenuRow);
+    if (p.onPage < 1) {
+        B5AddStatic(b, DecMenuNodeId(S->prefix, state, p.page, 1, 0), Tr(MSTR_NO_OPTIONS));
+    } else {
+        int* objIdx = S->objIdx;
+        for (int i = 1; i <= p.onPage; i++) {
+            int slot = i;
+            Batch4Page pp = p;
+            std::string nodeId = DecMenuNodeId(S->prefix, state, p.page, slot, p.onPage);
+            B5AddRow(S, b, nodeId,
+                [objIdx, state, slot, pp]() {
+                    double cid = Batch3Inst(*objIdx);
+                    return cid > 0
+                        && B6InstInt(cid, "state", 0) == state
+                        && DecMenuSel(cid) == slot
+                        && (int)ReadInstanceReal(g_savedSelf, g_savedOther, cid, "pageSelected", 1.0) == pp.page;
+                },
+                [S, pp, slot](bool full) -> std::string {
+                    double cid = Batch3Inst(*S->objIdx);
+                    if (cid <= 0) return std::string();
+                    std::string t = DecMenuRow(S, cid, pp, slot, full);
+                    return FormatPagePrefix(pp.page, pp.pages, pp.page != S->lastPage) + t;
+                });
+        }
+    }
     b.PopContext();
 }
 
-static std::string DecMenuNode(B5Screen* S, double id) { return B5PageNode(S, DecMenuPage(id)); }
+static std::string DecMenuNode(B5Screen* S, double id) {
+    int state = B6InstInt(id, "state", 0);
+    Batch4Page p = DecMenuPage(id);
+    S->curPage = p.page;
+    return DecMenuNodeId(S->prefix, state, p.page, p.sel, p.onPage);
+}
+
+static bool DecMenuYield() {
+    return InputWidgetAlive() || Batch3Inst(g_objIdx_input) > 0;
+}
+
+// Scalar menuSelected helper shared by obj_declist and obj_decstyler (unlike obj_decorationmenu,
+// both store menuSelected as a scalar real).
+static Batch4Page DecSubPage(double id) {
+    return Batch4ReadPage(id, "menuSelected", "pageSelected", "itemsperpage", "itemsonpage");
+}
+
+static std::string DecSubNode(B5Screen* S, double id) { return B5PageNode(S, DecSubPage(id)); }
 
 // ------------------------------------------------------------
 // Decoration list (obj_declist, Layer 16): header scr_DecorationCatName(type); menuText paged
@@ -15040,7 +15132,7 @@ static std::string DecListRow(B5Screen*, double id, const Batch4Page& p, int slo
 static void DecListBuild(B5Screen* S, double id, graph::GraphBuilder& b) {
     std::string cat = B7ScriptText1(g_fn_scr_DecorationCatName, ReadInstanceReal(g_savedSelf, g_savedOther, id, "type", 0.0));
     b.PushContext(EndWithPeriod(cat.empty() ? std::string(Tr(MSTR_DECORATIONS_WORD)) : cat) + " " + TrFmt(MSTR_HINT_PLACE_DEC, KeyNameE()));
-    B5BuildPaged(S, b, id, DecMenuPage(id), "menuSelected", "pageSelected",
+    B5BuildPaged(S, b, id, DecSubPage(id), "menuSelected", "pageSelected",
                  B5Lcz("L_DECORATIONS_CATEGORY_NONE", "You have not unlocked any decorations from this category."), DecListRow);
     b.PopContext();
 }
@@ -15068,7 +15160,7 @@ static std::string DecStylerRow(B5Screen*, double id, const Batch4Page& p, int s
 static void DecStylerBuild(B5Screen* S, double id, graph::GraphBuilder& b) {
     DecStylerInfo info = DecStylerTypeInfo(B6InstInt(id, "type", 0));
     b.PushContext(EndWithPeriod(B5Lcz(info.headerKey, info.headerFallback)));
-    B5BuildPaged(S, b, id, DecMenuPage(id), "menuSelected", "pageSelected", Tr(MSTR_NO_STYLES), DecStylerRow);
+    B5BuildPaged(S, b, id, DecSubPage(id), "menuSelected", "pageSelected", Tr(MSTR_NO_STYLES), DecStylerRow);
     b.PopContext();
 }
 
@@ -15147,9 +15239,9 @@ static B5Screen g_b7CardAlbum   = { "cards:",  &g_objIdx_cardalbum,      15, Car
 static B5Screen g_b7CreditsBook = { "cbook:",  &g_objIdx_creditsbook,    15, CreditsBookBuild, ItemSelPageNode,  nullptr };
 static B5Screen g_b7Library     = { "lib:",    &g_objIdx_library,        15, LibraryBuild,     LibraryNode,      LibraryHidden };
 static B5Screen g_b7Vendor      = { "vend:",   &g_objIdx_vendorshop,     15, VendorBuild,      VendorNode,       nullptr };
-static B5Screen g_b7DecMenu     = { "decm:",   &g_objIdx_decorationmenu, 15, DecMenuBuild,     DecMenuNode,      nullptr };
-static B5Screen g_b7DecList     = { "decl:",   &g_objIdx_declist,        16, DecListBuild,     DecMenuNode,      nullptr };
-static B5Screen g_b7DecStyler   = { "decs:",   &g_objIdx_decstyler,      16, DecStylerBuild,   DecMenuNode,      nullptr };
+static B5Screen g_b7DecMenu     = { "decm:",   &g_objIdx_decorationmenu, 15, DecMenuBuild,     DecMenuNode,      DecMenuYield };
+static B5Screen g_b7DecList     = { "decl:",   &g_objIdx_declist,        16, DecListBuild,     DecSubNode,       nullptr };
+static B5Screen g_b7DecStyler   = { "decs:",   &g_objIdx_decstyler,      16, DecStylerBuild,   DecSubNode,       nullptr };
 static B5Screen g_b7DecShop     = { "decshop:",&g_objIdx_decshoplist,    14, DecShopBuild,     B6ItemsNode,      DecShopYield };
 static B5Screen g_b7DecInteract = { "deci:",   &g_objIdx_decinteract,    20, DecInteractBuild, DecInteractNode,  nullptr };
 static B5Screen g_b7DecInteract2= { "deci2:",  &g_objIdx_decinteract2,   20, DecInteractBuild, DecInteractNode,  nullptr };

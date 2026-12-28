@@ -2597,3 +2597,56 @@ static inline std::string CleanResolvedMacroText(const char* raw) {
     if (start > 0) out.erase(0, start);
     return out;
 }
+
+// ============================================================
+// Multi-Instance Visibility & Decorations Menu State Helpers
+// Verified from scr_DecorationInteract (0x60458e3), obj_library_beastiary_KeyPress_81/69,
+// obj_decorationmenu_Create_0/Step_0/Draw_64/KeyPress_81 in SiralimUltimate.exe.
+// ============================================================
+
+// Scan multi-instance objects that stay alive hidden with showme=0 (e.g. Summoning Brazier's
+// obj_library_beastiary, which scr_DecorationInteract creates without destroying older hidden
+// copies, and multi-bookshelf obj_library). Scans newest-to-oldest up to maxScan entries so the
+// newly opened visible instance at index count-1 is found immediately even after dozens/hundreds
+// of opens, while still finding older instances whose showme toggled back to true.
+template <typename Fn>
+static inline int SelectNewestVisibleIndex(int count, int maxScan, Fn isVisible) {
+    if (count <= 0) return -1;
+    if (maxScan <= 0) maxScan = count;
+    int minIdx = (count > maxScan) ? (count - maxScan) : 0;
+    for (int n = count - 1; n >= minIdx; --n) {
+        if (isVisible(n)) return n;
+    }
+    return -1;
+}
+
+// obj_decorationmenu state values verified from Create_0 / Step_0 / KeyPress_81:
+//   state 0 = Main Decorations Menu (15 items)
+//   state 1 = Add Decoration categories (14 items)
+//   state 3 = Reset Castle Layout confirmation (2 items)
+static inline const char* DecMenuStateSubheaderKey(int state) {
+    if (state == 1) return "L_MENU_DEC_ADD_DECORATION";
+    if (state == 3) return "L_MENU_DEC_RESETCASTLE";
+    return nullptr;
+}
+
+static inline const char* DecMenuStateSubheaderFallback(int state) {
+    if (state == 1) return "Add Decoration";
+    if (state == 3) return "Reset Castle Layout";
+    return "";
+}
+
+// Structural node ID for obj_decorationmenu. Includes `state` so transitioning between
+// states while both cursors sit on slot 1 (e.g. state 0 "Add Decoration" -> state 1 "Altars")
+// always produces a distinct node ID and cleanly re-announces the new submenu.
+static inline std::string DecMenuNodeId(const char* prefix, int state, int page, int sel, int onPage) {
+    std::string pre = prefix ? prefix : "";
+    if (onPage < 1) return pre + std::to_string(state) + ":empty";
+    return pre + std::to_string(state) + ":" + std::to_string(page) + ":" + std::to_string(sel);
+}
+
+// obj_decorationmenu_Step_0 appends "[yellowstar]" to the active walk-speed option
+// (Double Walk Speed vs Normal Walk Speed).
+static inline bool DecMenuRowHasCurrentStar(const char* rawText) {
+    return rawText && strstr(rawText, "[yellowstar]") != nullptr;
+}
