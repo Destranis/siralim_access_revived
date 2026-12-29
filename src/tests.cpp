@@ -4508,6 +4508,110 @@ TEST(mono_leg_steps_turn_tones_and_direction_formatting) {
     SetModLanguageByCode("en");
 }
 
+TEST(astar_blocked_castle_long_detour_within_expanded_cap) {
+    // 90x90 castle-scale room with a U-shaped barrier (simulating a blocked corridor forcing
+    // a wide detour around a dead-end pocket) that exhausts the old 5000 state cap under
+    // 4-direction A* but succeeds cleanly under NAV_ASTAR_MAX_EXPANSIONS (20000).
+    auto walk = [](int x, int y) {
+        if (x == 45 && y >= 5 && y <= 75) return false;   // long vertical wall/decoration barrier
+        if (y == 5  && x >= 20 && x <= 45) return false;  // top lip of dead-end pocket
+        if (y == 75 && x >= 20 && x <= 45) return false;  // bottom lip of dead-end pocket
+        return true;
+    };
+    // Old 5000 cap fails on this detour
+    auto oldCapPath = FindPathAStarBox(40, 40, 50, 40, 50, 40, 90, 90, walk, 5000);
+    ASSERT(oldCapPath.empty());
+
+    // Expanded default cap (20000) finds the valid detour around the barrier
+    auto path = FindPathAStarBox(40, 40, 50, 40, 50, 40, 90, 90, walk);
+    ASSERT(path.size() > 50);
+    ASSERT_INT_EQ(path.front().x, 40);
+    ASSERT_INT_EQ(path.front().y, 40);
+    ASSERT_INT_EQ(path.back().x, 50);
+    ASSERT_INT_EQ(path.back().y, 40);
+    for (size_t i = 1; i < path.size(); i++) {
+        ASSERT(walk(path[i].x, path[i].y));
+        ASSERT_INT_EQ(abs(path[i].x - path[i-1].x) + abs(path[i].y - path[i-1].y), 1);
+    }
+}
+
+TEST(astar_require_exact_goal_rejects_blocked_stand_spot) {
+    // Fixed standing spot at (6, 4) blocked by a placed castle decoration
+    auto blockedSpot = [](int x, int y) { return !(x == 6 && y == 4); };
+
+    // requireExactGoal=true MUST return empty rather than routing to adjacent (5, 4)
+    auto blockedPath = FindPathAStarBox(2, 4, 6, 4, 6, 4, 12, 10, blockedSpot,
+                                        NAV_ASTAR_MAX_EXPANSIONS, -1, true, false);
+    ASSERT(blockedPath.empty());
+
+    // Even when starting 1 tile away from the blocked stand spot, requireExactGoal=true returns empty
+    auto adjToBlocked = FindPathAStarBox(5, 4, 6, 4, 6, 4, 12, 10, blockedSpot,
+                                         NAV_ASTAR_MAX_EXPANSIONS, -1, true, false);
+    ASSERT(adjToBlocked.empty());
+
+    // When player is already standing on the exact spot, returns size 1 (arrived)
+    auto onSpot = FindPathAStarBox(6, 4, 6, 4, 6, 4, 12, 10, blockedSpot,
+                                   NAV_ASTAR_MAX_EXPANSIONS, -1, true, false);
+    ASSERT_INT_EQ((int)onSpot.size(), 1);
+    ASSERT_INT_EQ(onSpot[0].x, 6);
+    ASSERT_INT_EQ(onSpot[0].y, 4);
+
+    // When the spot is walkable, routes directly onto (6, 4)
+    auto openSpot = [](int, int) { return true; };
+    auto validPath = FindPathAStarBox(2, 4, 6, 4, 6, 4, 12, 10, openSpot,
+                                      NAV_ASTAR_MAX_EXPANSIONS, -1, true, false);
+    ASSERT(validPath.size() == 5);
+    ASSERT_INT_EQ(validPath.back().x, 6);
+    ASSERT_INT_EQ(validPath.back().y, 4);
+}
+
+TEST(astar_exact_bbox_surrounded_by_decorations_returns_empty) {
+    // 1x1 NPC at (6, 5) completely surrounded on all 4 cardinal sides by placed decorations
+    auto surrounded1x1 = [](int x, int y) {
+        if (x == 6 && y == 5) return false; // NPC itself
+        if ((x == 5 && y == 5) || (x == 7 && y == 5) ||
+            (x == 6 && y == 4) || (x == 6 && y == 6)) return false; // blocking decorations
+        return true;
+    };
+    // With exact bbox known (allowSolidPerimeterFlood=false), must report unreachable (empty)
+    auto p1 = FindPathAStarBox(2, 5, 6, 5, 6, 5, 12, 10, surrounded1x1,
+                               NAV_ASTAR_MAX_EXPANSIONS, -1, false, false);
+    ASSERT(p1.empty());
+
+    // Opening one cardinal side (south at (6, 6)) makes it reachable again
+    auto oneSideOpen = [](int x, int y) {
+        if (x == 6 && y == 5) return false;
+        if ((x == 5 && y == 5) || (x == 7 && y == 5) || (x == 6 && y == 4)) return false;
+        return true;
+    };
+    auto p2 = FindPathAStarBox(2, 5, 6, 5, 6, 5, 12, 10, oneSideOpen,
+                               NAV_ASTAR_MAX_EXPANSIONS, -1, false, false);
+    ASSERT(p2.size() >= 2);
+    ASSERT_INT_EQ(p2.back().x, 6);
+    ASSERT_INT_EQ(p2.back().y, 6);
+
+    // 2x2 solid station [6..7]x[4..5] with every cardinal edge blocked by decorations -> empty
+    auto surrounded2x2 = [](int x, int y) {
+        if (x >= 5 && x <= 8 && y >= 3 && y <= 6) return false;
+        return true;
+    };
+    auto p3 = FindPathAStarBox(1, 5, 6, 4, 7, 5, 12, 10, surrounded2x2,
+                               NAV_ASTAR_MAX_EXPANSIONS, -1, false, false);
+    ASSERT(p3.empty());
+}
+
+TEST(path_blocked_i18n_all_languages) {
+    for (int lang = 0; lang < MOD_LANG_COUNT; lang++) {
+        const char* s = TrLang(MSTR_POI_PATH_BLOCKED, lang);
+        ASSERT(s != NULL && s[0] != '\0');
+    }
+    SetModLanguageByCode("en");
+    ASSERT_STR_EQ(Tr(MSTR_POI_PATH_BLOCKED), "Path blocked");
+    SetModLanguageByCode("de");
+    ASSERT_STR_EQ(Tr(MSTR_POI_PATH_BLOCKED), "Weg blockiert");
+    SetModLanguageByCode("en");
+}
+
 int main() {
     printf("=== Siralim Ultimate Accessibility Proxy Tests ===\n\n");
 
@@ -4857,6 +4961,12 @@ int main() {
     printf("\n[Mono / Turn-Tones Beacon Mode & Leg-Step Prompts]\n");
     RUN_TEST(mono_beacon_mode_config_and_ini_roundtrip);
     RUN_TEST(mono_leg_steps_turn_tones_and_direction_formatting);
+
+    printf("\n[Blocked Castle Pathfinding & Stand-Spot Validation]\n");
+    RUN_TEST(astar_blocked_castle_long_detour_within_expanded_cap);
+    RUN_TEST(astar_require_exact_goal_rejects_blocked_stand_spot);
+    RUN_TEST(astar_exact_bbox_surrounded_by_decorations_returns_empty);
+    RUN_TEST(path_blocked_i18n_all_languages);
 
     printf("\n=== Results: %d/%d passed", g_testsPassed, g_testsRun);
     if (g_testsFailed > 0) {

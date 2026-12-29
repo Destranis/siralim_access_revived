@@ -16,9 +16,8 @@ Press F1 in-game to hear all mod keys, or F2 to open Mod Settings. The README in
 
 ## What's new
 
-- **Mono / Turn-Tones beacon mode and direction-first step prompts** (thanks to ATGillespie25, issue #4):
-  - Open **Mod Settings (`F2`)** and switch **Beacon mode** from **Stereo** (default) to **Mono, turn tones** (saved to `siralim_access_config.ini`).
-  - Continuous stereo pulsing turns off while keeping arrival announcements active.
-  - Spoken turn and route prompts switch from `"Go south"` to direction-first with the exact number of steps along the current straight leg (for example, `"south 4"`).
-  - Three centered ascending tones play at 3, 2, and 1 steps strictly before each turn to give a clear heads-up before corners.
-  - Stereo mode remains the default and behaves identically to previous releases.
+- **Blocked castle pathfinding and decoration obstacle fixes**:
+  - When a placed decoration or wall completely blocks the path to a target (or traps you in an enclosed spot), navigation now announces `"Path blocked"` (localized in all 15 languages) and pauses the audio beacon instead of silently steering straight into the obstacle, then automatically resumes if the blockage clears.
+  - Increased the 4-cardinal A* search budget so long castle detours around placed decorations find the open route instead of giving up early.
+  - Saved NPC standing spots (`npc_interact_points.txt`) are now checked for live walkability so placing a decoration on an old spot automatically reroutes to an open side of the NPC instead of stalling.
+  - Surrounded targets and blocked fixed standing spots (such as the Menagerie or Reliquary) now properly report as blocked instead of routing to an un-interactable tile outside the decorations.

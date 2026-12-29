@@ -25,7 +25,9 @@ struct PathTile {
 };
 
 static const int NAV_GRID_MAX = 256;
-static const int NAV_ASTAR_MAX_EXPANSIONS = 5000;
+// 4-cardinal A* tracks (tile, arrivalDir) = 4 states per tile, so 20000 expansions
+// covers ~5000 unique tiles (enough for long castle detours around placed decorations).
+static const int NAV_ASTAR_MAX_EXPANSIONS = 20000;
 
 // Strictly 4-cardinal compass direction (GM: +X = east, +Y = south).
 // Never returns diagonals ("northeast", "northwest", "southeast", "southwest").
@@ -100,9 +102,12 @@ static inline void NavClampToBox(double px, double py,
 // 4-cardinal A* from (startX, startY) to a rectangular tile footprint
 // [goalMinX..goalMaxX] x [goalMinY..goalMaxY] on [0..gridW) x [0..gridH).
 // - If any tile inside the footprint is walkable, stops on a walkable tile inside it.
-// - If the entire footprint is solid (1x1 chest/NPC, 1x2 Wardrobe/Mailbox/Shrine, 2x2 Tome of Credits),
-//   accepts reaching any walkable tile CARDINALLY adjacent (N/S/E/W) to ANY tile of the footprint
-//   (falling back to solid-footprint perimeter flood-fill if all immediate cardinal edges are blocked).
+// - If the entire footprint is solid (1x1 chest/NPC, 1x2 Wardrobe/Mailbox/Shrine, 2x2 Tome of Credits)
+//   and requireExactGoal is false, accepts reaching any walkable tile CARDINALLY adjacent (N/S/E/W)
+//   to ANY tile of the footprint (and falls back to solid-footprint perimeter flood-fill only when
+//   allowSolidPerimeterFlood is true, i.e. when the caller does not know the exact multi-tile bbox).
+// - If requireExactGoal is true (learned or fixed standing spots like Menagerie/Reliquary), the player
+//   must reach a tile inside the box itself; if blocked, returns empty rather than an adjacent tile.
 // - preferredFirstDir (0=N, 1=S, 2=W, 3=E, -1=none) breaks ties in favor of continuing the player's
 //   current cardinal heading so open-space L-paths never flip-flop mid-walk.
 // Returns ordered tiles path[0] = start .. path.back() = reached goal tile, or empty if unreachable.
@@ -114,7 +119,9 @@ static std::vector<PathTile> FindPathAStarBox(
     int gridW, int gridH,
     WalkableFn&& isWalkable,
     int maxExpansions = NAV_ASTAR_MAX_EXPANSIONS,
-    int preferredFirstDir = -1)
+    int preferredFirstDir = -1,
+    bool requireExactGoal = false,
+    bool allowSolidPerimeterFlood = true)
 {
     std::vector<PathTile> result;
     if (gridW <= 0 || gridH <= 0 || gridW > NAV_GRID_MAX || gridH > NAV_GRID_MAX) return result;
@@ -138,18 +145,23 @@ static std::vector<PathTile> FindPathAStarBox(
         dy = (y < goalMinY) ? (goalMinY - y) : (y > goalMaxY ? (y - goalMaxY) : 0);
     };
 
-    // Determine whether any tile in the target footprint is walkable
+    // Determine whether any tile in the target footprint is walkable (or already occupied by the player)
     bool anyBoxWalkable = false;
     for (int gy = goalMinY; gy <= goalMaxY && !anyBoxWalkable; gy++) {
         for (int gx = goalMinX; gx <= goalMaxX; gx++) {
-            if (isWalkable(gx, gy)) { anyBoxWalkable = true; break; }
+            if ((gx == startX && gy == startY) || isWalkable(gx, gy)) { anyBoxWalkable = true; break; }
         }
+    }
+
+    // Exact standing spot (e.g. Menagerie/Reliquary spot or creature stall) is blocked: cannot arrive
+    if (requireExactGoal && !anyBoxWalkable) {
+        return result;
     }
 
     int goalCX = (goalMinX + goalMaxX) / 2;
     int goalCY = (goalMinY + goalMaxY) / 2;
 
-    bool acceptCardinalAdj = !anyBoxWalkable;
+    bool acceptCardinalAdj = !requireExactGoal && !anyBoxWalkable;
     bool useMultiGoalMask = false;
     bool multiGoalMask[11][11] = {}; // offsets [-5..+5] around (goalCX, goalCY)
 
@@ -170,7 +182,11 @@ static std::vector<PathTile> FindPathAStarBox(
             }
         }
         if (!anyCard) {
-            // Multi-tile solid footprint or counter-surrounded target:
+            if (!allowSolidPerimeterFlood) {
+                // Exact target bbox is known and every cardinal edge around it is blocked: unreachable.
+                return result;
+            }
+            // Legacy single-point multi-tile solid target (bbox unknown):
             // flood-fill contiguous solid tiles up to radius 4 and mark their walkable cardinal perimeter.
             bool solidVisited[11][11] = {};
             PathTile fq[81];
@@ -193,6 +209,9 @@ static std::vector<PathTile> FindPathAStarBox(
                         fq[ft++] = { ox, oy };
                     }
                 }
+            }
+            if (!useMultiGoalMask) {
+                return result;
             }
         }
     }

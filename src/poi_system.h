@@ -399,6 +399,7 @@ struct POIEntry {
     char canonicalName[96];  // canonical English name for npc_interact_points.txt matching
     POICategory category;
     bool hasFixedStand;      // true for virtual interact spots with exact stand pos + face (e.g. Menagerie stalls)
+    bool hasExactBox;        // true when live GameMaker bbox_left..bbox_bottom populated minX..maxY
     int  fixedStandFace;     // obj_player.dir (0=south, 2=north, 4=east, 6=west), -1 if none
     int  questId;            // active quest this entry is a target of, or QUEST_NONE
 };
@@ -431,6 +432,8 @@ static int g_navFilter = -1;      // -1 = All, else a POICategory
 // interactables) plus obj_Wall / obj_collision checks. Steers BOTH the 2D audio beacon and
 // spoken "Go <dir>" announcements cleanly around walls, NPCs, and castle/realm props.
 static bool g_guideActive = false;
+static bool g_guidePathBlocked = false;
+static bool g_beaconExactBox = false;
 static char g_guideLastDir[16] = "";
 static int  g_guideLastTileX = -999;
 static int  g_guideLastTileY = -999;
@@ -532,7 +535,10 @@ static bool ComputeNavWaypoint(CInstance* self, CInstance* other,
                                double boxMinX = 1.0, double boxMinY = 1.0,
                                double boxMaxX = -1.0, double boxMaxY = -1.0,
                                int* outLegSteps = NULL,
-                               bool* outHasNextTurn = NULL) {
+                               bool* outHasNextTurn = NULL,
+                               bool requireExactGoal = false,
+                               bool allowSolidPerimeterFlood = true,
+                               bool* outPathBlocked = NULL) {
     double bMinX = (boxMinX <= boxMaxX) ? boxMinX : targetX;
     double bMinY = (boxMinY <= boxMaxY) ? boxMinY : targetY;
     double bMaxX = (boxMinX <= boxMaxX) ? boxMaxX : targetX;
@@ -546,6 +552,7 @@ static bool ComputeNavWaypoint(CInstance* self, CInstance* other,
     if (outPrevDirBlocked) *outPrevDirBlocked = false;
     if (outLegSteps) *outLegSteps = 0;
     if (outHasNextTurn) *outHasNextTurn = false;
+    if (outPathBlocked) *outPathBlocked = false;
 
     if (!g_playerPosValid)
         return false;
@@ -563,7 +570,7 @@ static bool ComputeNavWaypoint(CInstance* self, CInstance* other,
         goalMaxX < 0 || goalMinX >= NAV_GRID_MAX || goalMaxY < 0 || goalMinY >= NAV_GRID_MAX)
         return false;
 
-    // Refresh tile cache each path query so moving NPCs / cats / broken props are never stale
+    // Refresh tile cache each path query so moving NPCs / cats / broken props / placed decorations are never stale
     ClearNavTileCache();
 
     double playerInstId = (g_objIdx_player >= 0) ? GetInstanceId(self, other, g_objIdx_player) : -1;
@@ -586,9 +593,16 @@ static bool ComputeNavWaypoint(CInstance* self, CInstance* other,
     int prefFirstDir = CardinalDirToIndex(prevDir);
     std::vector<PathTile> path = FindPathAStarBox(startX, startY, goalMinX, goalMinY, goalMaxX, goalMaxY,
                                                   NAV_GRID_MAX, NAV_GRID_MAX, walkFn,
-                                                  NAV_ASTAR_MAX_EXPANSIONS, prefFirstDir);
-    if (path.empty())
+                                                  NAV_ASTAR_MAX_EXPANSIONS, prefFirstDir,
+                                                  requireExactGoal, allowSolidPerimeterFlood);
+    if (path.empty()) {
+        // No walkable route exists — never silently fall back to steering straight into a wall/decoration.
+        if (outPathBlocked) *outPathBlocked = true;
+        outSteerX = g_playerX;
+        outSteerY = g_playerY;
+        outDir = "";
         return false;
+    }
     if (path.size() == 1) {
         // Already standing on a valid arrival/interaction tile — never steer into the solid object
         outSteerX = g_playerX;
@@ -899,6 +913,7 @@ static void AddPOI(CInstance* self, CInstance* other, double instId, int objIdx,
     poi.maxY = py;
     poi.category = cat;
     poi.hasFixedStand = false;
+    poi.hasExactBox = false;
     poi.fixedStandFace = -1;
     poi.questId = FindQuestForInstance(self, other, instId, objIdx, did);
 
@@ -919,6 +934,7 @@ static void AddPOI(CInstance* self, CInstance* other, double instId, int objIdx,
             poi.maxX = tMaxX * (double)g_cellSize;
             poi.minY = tMinY * (double)g_cellSize;
             poi.maxY = tMaxY * (double)g_cellSize;
+            poi.hasExactBox = true;
         }
     }
 
@@ -989,6 +1005,7 @@ static void AddMenagerieCreaturePOIs(int menObjIdx, double menX, double menY) {
         poi.maxY = poi.y;
         poi.category = CAT_NPC;
         poi.hasFixedStand = true;
+        poi.hasExactBox = true;
         poi.fixedStandFace = stall.faceDir;
         poi.questId = QUEST_NONE;
 
@@ -1041,6 +1058,7 @@ static void AddQuestOnlyPOIs(CInstance* self, CInstance* other) {
 
 static void ScanPOIs(CInstance* self, CInstance* other) {
     g_poiCount = 0;
+    ClearNavTileCache(); // ensure PickDecorationStandSpot sees newly placed/removed decorations
     // NOTE: do NOT reset g_activePOI here — ScanPOIs runs on a background timer
     // (ambient audio + freshness), and wiping the selection each second would
     // break the backslash "re-announce active POI" readout. Selection is reset
@@ -1305,22 +1323,29 @@ static void BuildNavList() {
 }
 
 // Begin guiding (obstacle-avoiding speech + 2D audio beacon) toward a world position / footprint.
-// Returns the initial recommended movement direction (may differ from straight-line when obstacles intervene).
+// Returns the initial recommended movement direction (may differ from straight-line when obstacles intervene),
+// or "" with *outPathBlocked = true when no walkable path exists.
 static const char* StartGuide(CInstance* self, CInstance* other, double targetX, double targetY,
                               const char* name,
                               double boxMinX = 1.0, double boxMinY = 1.0,
                               double boxMaxX = -1.0, double boxMaxY = -1.0,
                               int* outLegSteps = NULL,
-                              bool* outHasNextTurn = NULL) {
+                              bool* outHasNextTurn = NULL,
+                              bool requireExactGoal = false,
+                              bool allowSolidPerimeterFlood = true,
+                              bool* outPathBlocked = NULL) {
     SetBeaconTarget(targetX, targetY, name);  // audio beacon on
     double bMinX = (boxMinX <= boxMaxX) ? boxMinX : targetX;
     double bMinY = (boxMinY <= boxMaxY) ? boxMinY : targetY;
     double bMaxX = (boxMinX <= boxMaxX) ? boxMaxX : targetX;
     double bMaxY = (boxMinY <= boxMaxY) ? boxMaxY : targetY;
     SetBeaconFootprint(bMinX, bMinY, bMaxX, bMaxY);
+    g_beaconExactBox = !allowSolidPerimeterFlood;
     g_guideActive = true;
+    g_guidePathBlocked = false;
     if (outLegSteps) *outLegSteps = 0;
     if (outHasNextTurn) *outHasNextTurn = false;
+    if (outPathBlocked) *outPathBlocked = false;
     if (g_playerPosValid) {
         double steerX = targetX, steerY = targetY;
         double nearX = targetX, nearY = targetY;
@@ -1329,16 +1354,28 @@ static const char* StartGuide(CInstance* self, CInstance* other, double targetX,
         const char* d0 = initDir;
         int legSteps = 0;
         bool hasNextTurn = false;
+        bool pathBlocked = false;
         bool usedPath = ComputeNavWaypoint(self, other, targetX, targetY, steerX, steerY, d0,
                                            initDir, NULL, bMinX, bMinY, bMaxX, bMaxY,
-                                           &legSteps, &hasNextTurn);
+                                           &legSteps, &hasNextTurn,
+                                           requireExactGoal, allowSolidPerimeterFlood, &pathBlocked);
         if (outLegSteps) *outLegSteps = legSteps;
         if (outHasNextTurn) *outHasNextTurn = hasNextTurn;
+        if (outPathBlocked) *outPathBlocked = pathBlocked;
+        g_guideLastTileX = WorldToTileCoord(g_playerX);
+        g_guideLastTileY = WorldToTileCoord(g_playerY);
+        if (pathBlocked) {
+            g_guidePathBlocked = true;
+            g_guideLastDir[0] = '\0';
+            StopBeacon(); // pause misleading beeping into a wall while keeping g_guideActive for recovery
+            DebugLog("Guide start BLOCKED -> %s target=(%.0f,%.0f) box=(%.0f,%.0f)-(%.0f,%.0f) exact=%d flood=%d",
+                name ? name : "", targetX, targetY, bMinX, bMinY, bMaxX, bMaxY,
+                requireExactGoal ? 1 : 0, allowSolidPerimeterFlood ? 1 : 0);
+            return "";
+        }
         SetBeaconSteerPoint(steerX, steerY);
         strncpy(g_guideLastDir, d0, sizeof(g_guideLastDir) - 1);
         g_guideLastDir[sizeof(g_guideLastDir) - 1] = '\0';
-        g_guideLastTileX = WorldToTileCoord(g_playerX);
-        g_guideLastTileY = WorldToTileCoord(g_playerY);
         DebugLog("Guide start -> %s target=(%.0f,%.0f) box=(%.0f,%.0f)-(%.0f,%.0f) steer=(%.0f,%.0f) dir=%s steps=%d nextTurn=%d astar=%d",
             name ? name : "", targetX, targetY, bMinX, bMinY, bMaxX, bMaxY, steerX, steerY, d0,
             legSteps, hasNextTurn ? 1 : 0, usedPath ? 1 : 0);
@@ -1356,6 +1393,8 @@ static int  g_guideLastSpeakFrame = -999;
 
 static void StopGuide() {
     g_guideActive = false;
+    g_guidePathBlocked = false;
+    g_beaconExactBox = false;
     g_guideLastTileX = -999;
     g_guideLastTileY = -999;
     g_guidePendingDir[0] = '\0';
@@ -1374,7 +1413,7 @@ static void UpdateGuide(CInstance* self, CInstance* other) {
     }
     double distTiles = sqrt((nearX - g_playerX) * (nearX - g_playerX) +
                             (nearY - g_playerY) * (nearY - g_playerY)) / g_cellSize;
-    if (distTiles <= (g_beaconStandPoint ? 0.5 : 1.15)) { g_guideActive = false; return; }  // beacon owns arrival
+    if (distTiles <= (g_beaconStandPoint ? 0.5 : 1.15)) { g_guideActive = false; g_guidePathBlocked = false; return; }  // beacon owns arrival
 
     int curTX = WorldToTileCoord(g_playerX);
     int curTY = WorldToTileCoord(g_playerY);
@@ -1391,9 +1430,28 @@ static void UpdateGuide(CInstance* self, CInstance* other) {
     double bMaxY = g_beaconStandPoint ? g_beaconTargetY : g_beaconMaxY;
     int legSteps = 0;
     bool hasNextTurn = false;
+    bool pathBlocked = false;
     ComputeNavWaypoint(self, other, g_beaconTargetX, g_beaconTargetY, steerX, steerY, dir,
                        g_guideLastDir, &prevHeadingBlocked, bMinX, bMinY, bMaxX, bMaxY,
-                       &legSteps, &hasNextTurn);
+                       &legSteps, &hasNextTurn,
+                       g_beaconStandPoint, !g_beaconExactBox, &pathBlocked);
+    if (pathBlocked) {
+        StopBeacon();
+        if (!g_guidePathBlocked) {
+            g_guidePathBlocked = true;
+            g_guideLastDir[0] = '\0';
+            g_guidePendingDir[0] = '\0';
+            SpeakText(Tr(MSTR_POI_PATH_BLOCKED), false);
+            DebugLog("Guide path blocked -> target=(%.0f,%.0f) player=(%.0f,%.0f)",
+                g_beaconTargetX, g_beaconTargetY, g_playerX, g_playerY);
+        }
+        return;
+    }
+    if (g_guidePathBlocked) {
+        // Path reopened (e.g. wandering NPC moved or blocking decoration removed): resume beacon
+        g_guidePathBlocked = false;
+        g_beaconActive = true;
+    }
     SetBeaconSteerPoint(steerX, steerY);
 
     bool monoMode = (GetBeaconMode() == BEACON_MODE_MONO_TURNS);
@@ -1430,11 +1488,13 @@ static void UpdateGuide(CInstance* self, CInstance* other) {
     }
 }
 
-// A learned standing spot for an NPC POI, if one is saved AND plausible. Spots further than
-// NPC_STAND_MAX_TILES from the NPC were learned from dialog that played elsewhere (story scenes,
-// quest messages) and are ignored, so polluted entries in older files no longer misguide.
+// A learned standing spot for an NPC POI, if one is saved, plausible, AND currently walkable.
+// Spots further than NPC_STAND_MAX_TILES from the NPC were learned from dialog that played elsewhere
+// (story scenes, quest messages) and are ignored; spots blocked by a newly placed castle decoration
+// are also skipped so A* falls back to any open cardinal edge of the NPC instead of stalling.
 #define NPC_STAND_MAX_TILES 8.0
-static bool ResolveNPCStandPoint(const POIEntry& poi, double& tx, double& ty, int* outFace) {
+static bool ResolveNPCStandPoint(CInstance* self, CInstance* other,
+                                 const POIEntry& poi, double& tx, double& ty, int* outFace) {
     if (poi.category != CAT_NPC) return false;
     double lx, ly; int face = -1;
     bool found = (poi.canonicalName[0] && GetInteractPoint(poi.canonicalName, lx, ly, &face)) ||
@@ -1442,6 +1502,28 @@ static bool ResolveNPCStandPoint(const POIEntry& poi, double& tx, double& ty, in
     if (!found) return false;
     double d = sqrt((lx - poi.x) * (lx - poi.x) + (ly - poi.y) * (ly - poi.y)) / g_cellSize;
     if (d > NPC_STAND_MAX_TILES) return false;
+
+    if (self && g_cellSize > 0 && (g_fn_place_free || (g_fn_position_meeting && g_objIdx_wall >= 0))) {
+        int stx = WorldToTileCoord(lx);
+        int sty = WorldToTileCoord(ly);
+        bool playerOnSpot = g_playerPosValid &&
+                            stx == WorldToTileCoord(g_playerX) &&
+                            sty == WorldToTileCoord(g_playerY);
+        if (!playerOnSpot) {
+            double playerInstId = (g_objIdx_player >= 0) ? GetInstanceId(self, other, g_objIdx_player) : -1;
+            CInstance* playerInst = NULL;
+            if (playerInstId > 100000.0) {
+                playerInst = ResolveInstancePtr(self, other, (int)playerInstId);
+            } else if (g_objIdx_player >= 0) {
+                playerInst = ResolveInstancePtr(self, other, g_objIdx_player);
+            }
+            if (!NavIsTileWalkable(self, other, stx, sty, playerInstId, playerInst)) {
+                DebugLog("[NPC-IP] Skipping blocked stand point for %s at (%.0f, %.0f)", poi.name, lx, ly);
+                return false;
+            }
+        }
+    }
+
     tx = lx; ty = ly;
     if (outFace) *outFace = face;
     return true;
@@ -1473,7 +1555,8 @@ static void LearnInteractPointNear(const char* npcName, double px, double py, in
 
 // Aim the guide at a specific POI (shared by [ ] browsing and "nearest exit").
 static const char* TargetPOI(CInstance* self, CInstance* other, int poiIdx,
-                             int* outLegSteps = NULL, bool* outHasNextTurn = NULL) {
+                             int* outLegSteps = NULL, bool* outHasNextTurn = NULL,
+                             bool* outPathBlocked = NULL) {
     if (poiIdx < 0 || poiIdx >= g_poiCount) return "";
     g_activePOI = poiIdx;
     POIEntry& poi = g_pois[poiIdx];
@@ -1485,14 +1568,15 @@ static const char* TargetPOI(CInstance* self, CInstance* other, int poiIdx,
         stand = true;
         face = poi.fixedStandFace;
     } else {
-        stand = ResolveNPCStandPoint(poi, targetX, targetY, &face);
+        stand = ResolveNPCStandPoint(self, other, poi, targetX, targetY, &face);
     }
     double bMinX = stand ? targetX : poi.minX;
     double bMinY = stand ? targetY : poi.minY;
     double bMaxX = stand ? targetX : poi.maxX;
     double bMaxY = stand ? targetY : poi.maxY;
     const char* d = StartGuide(self, other, targetX, targetY, poi.name, bMinX, bMinY, bMaxX, bMaxY,
-                               outLegSteps, outHasNextTurn);
+                               outLegSteps, outHasNextTurn,
+                               stand, !poi.hasExactBox, outPathBlocked);
     if (stand) {
         g_beaconStandPoint = true;
         g_beaconStandFace  = face;
@@ -1582,7 +1666,7 @@ static void CyclePOI(CInstance* self, CInstance* other, int direction) {
     POIEntry& poi = g_pois[poiIdx];
 
     double tx = poi.x, ty = poi.y;
-    bool hasStand = poi.hasFixedStand || ResolveNPCStandPoint(poi, tx, ty, NULL);
+    bool hasStand = poi.hasFixedStand || ResolveNPCStandPoint(self, other, poi, tx, ty, NULL);
     if (!hasStand) {
         NavClampToBox(g_playerX, g_playerY, poi.minX, poi.minY, poi.maxX, poi.maxY, tx, ty);
     }
@@ -1590,11 +1674,14 @@ static void CyclePOI(CInstance* self, CInstance* other, int direction) {
     int distTiles = ComputeDistanceTiles(g_playerX, g_playerY, tx, ty);
     int legSteps = 0;
     bool hasNextTurn = false;
-    const char* pathDir = TargetPOI(self, other, poiIdx, &legSteps, &hasNextTurn);
+    bool pathBlocked = false;
+    const char* pathDir = TargetPOI(self, other, poiIdx, &legSteps, &hasNextTurn, &pathBlocked);
 
     bool monoMode = (GetBeaconMode() == BEACON_MODE_MONO_TURNS);
     std::string routeHint;
-    if (pathDir && pathDir[0] && strcmp(pathDir, "here") != 0) {
+    if (pathBlocked) {
+        routeHint = std::string(". ") + Tr(MSTR_POI_PATH_BLOCKED);
+    } else if (pathDir && pathDir[0] && strcmp(pathDir, "here") != 0) {
         if (monoMode) {
             if (legSteps > 0 || strcmp(pathDir, dir) != 0) {
                 routeHint = ". " + FormatGuideDirectionSpoken(pathDir, legSteps, true);
@@ -1680,10 +1767,11 @@ static void AnnouncePOIInfo(CInstance* self, CInstance* other) {
     }
 
     POIEntry& poi = g_pois[g_activePOI];
+    bool isStand = poi.hasFixedStand || (g_guideActive && g_beaconStandPoint) || (g_beaconActive && g_beaconStandPoint);
     double refX = poi.x, refY = poi.y;
-    if (!poi.hasFixedStand && !g_beaconStandPoint) {
+    if (!isStand) {
         NavClampToBox(g_playerX, g_playerY, poi.minX, poi.minY, poi.maxX, poi.maxY, refX, refY);
-    } else if (g_beaconActive && g_beaconStandPoint) {
+    } else if ((g_beaconActive || g_guideActive) && g_beaconStandPoint) {
         refX = g_beaconTargetX;
         refY = g_beaconTargetY;
     }
@@ -1699,28 +1787,51 @@ static void AnnouncePOIInfo(CInstance* self, CInstance* other) {
         if (fdir) facingPrefix = TrFmt(MSTR_POI_FACING_PREFIX, TrDir(fdir));
     }
 
+    int pTX = WorldToTileCoord(g_playerX);
+    int pTY = WorldToTileCoord(g_playerY);
+    int rTX = WorldToTileCoord(refX);
+    int rTY = WorldToTileCoord(refY);
+    int cardDist = abs(pTX - rTX) + abs(pTY - rTY);
+    bool isTrulyAdjacent = isStand ? (cardDist == 0) : (cardDist <= 1);
+
     std::string infoMsg;
-    if (distTiles <= 1) {
+    if (isTrulyAdjacent) {
         infoMsg = TrFmt(MSTR_POI_ADJACENT, poi.name, TrDir(dir), facingPrefix);
     } else {
         double sx = refX, sy = refY;
         const char* pdir = dir;
-        double bMinX = (g_beaconActive && !g_beaconStandPoint) ? g_beaconMinX : refX;
-        double bMinY = (g_beaconActive && !g_beaconStandPoint) ? g_beaconMinY : refY;
-        double bMaxX = (g_beaconActive && !g_beaconStandPoint) ? g_beaconMaxX : refX;
-        double bMaxY = (g_beaconActive && !g_beaconStandPoint) ? g_beaconMaxY : refY;
+        double bMinX = isStand ? refX : ((g_beaconActive || g_guideActive) ? g_beaconMinX : poi.minX);
+        double bMinY = isStand ? refY : ((g_beaconActive || g_guideActive) ? g_beaconMinY : poi.minY);
+        double bMaxX = isStand ? refX : ((g_beaconActive || g_guideActive) ? g_beaconMaxX : poi.maxX);
+        double bMaxY = isStand ? refY : ((g_beaconActive || g_guideActive) ? g_beaconMaxY : poi.maxY);
         const char* prefDir = (g_guideActive && g_guideLastDir[0]) ? g_guideLastDir : dir;
         int legSteps = 0;
         bool hasNextTurn = false;
-        ComputeNavWaypoint(self, other, g_beaconActive ? g_beaconTargetX : refX,
-                           g_beaconActive ? g_beaconTargetY : refY, sx, sy, pdir,
-                           prefDir, NULL, bMinX, bMinY, bMaxX, bMaxY, &legSteps, &hasNextTurn);
-        if (g_beaconActive) SetBeaconSteerPoint(sx, sy);
+        bool pathBlocked = false;
+        bool allowFlood = isStand ? false : !poi.hasExactBox;
+        ComputeNavWaypoint(self, other, (g_beaconActive || g_guideActive) ? g_beaconTargetX : refX,
+                           (g_beaconActive || g_guideActive) ? g_beaconTargetY : refY, sx, sy, pdir,
+                           prefDir, NULL, bMinX, bMinY, bMaxX, bMaxY, &legSteps, &hasNextTurn,
+                           isStand, allowFlood, &pathBlocked);
+        if (pathBlocked) {
+            if (g_guideActive) g_guidePathBlocked = true;
+            StopBeacon();
+        } else {
+            if (g_guideActive && g_guidePathBlocked) {
+                g_guidePathBlocked = false;
+                g_beaconActive = true;
+            }
+            if (g_beaconActive) SetBeaconSteerPoint(sx, sy);
+        }
         const char* tileWord = TrPlural(distTiles, MSTR_POI_TILE_ONE, MSTR_POI_TILE_MANY);
         bool monoMode = (GetBeaconMode() == BEACON_MODE_MONO_TURNS);
-        bool includeLegHint = pdir && pdir[0] && strcmp(pdir, "here") != 0 &&
+        bool includeLegHint = !pathBlocked && pdir && pdir[0] && strcmp(pdir, "here") != 0 &&
                               (monoMode ? (legSteps > 0 || strcmp(pdir, dir) != 0) : (strcmp(pdir, dir) != 0));
-        if (includeLegHint) {
+        if (pathBlocked) {
+            infoMsg = std::string(poi.name) + ": " + TrDir(dir) + ", " +
+                      std::to_string(distTiles) + " " + tileWord + ". " +
+                      Tr(MSTR_POI_PATH_BLOCKED) + ". " + facingPrefix;
+        } else if (includeLegHint) {
             infoMsg = std::string(poi.name) + ": " + TrDir(dir) + ", " +
                       std::to_string(distTiles) + " " + tileWord + ". " +
                       FormatGuideDirectionSpoken(pdir, legSteps, monoMode) + ". " + facingPrefix;
@@ -1746,6 +1857,8 @@ static void ResetPOIs() {
     g_navListCount = 0;
     g_navSel = -1;
     g_guideActive = false;
+    g_guidePathBlocked = false;
+    g_beaconExactBox = false;
     g_guideLastDir[0] = '\0';
     g_guidePendingDir[0] = '\0';
     g_guideLastSpeakFrame = -999;

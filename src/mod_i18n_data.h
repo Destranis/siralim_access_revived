@@ -618,7 +618,8 @@ enum ModStrId {
     MSTR_MODMENU_BEACON_MODE_STEREO = 609,
     MSTR_MODMENU_BEACON_MODE_MONO = 610,
     MSTR_POI_DIR_STEPS = 611,
-    MSTR_COUNT = 612
+    MSTR_POI_PATH_BLOCKED = 612,
+    MSTR_COUNT = 613
 };
 
 static const char* const kModStrings[MSTR_COUNT][MOD_LANG_COUNT] = {
@@ -1234,6 +1235,7 @@ static const char* const kModStrings[MSTR_COUNT][MOD_LANG_COUNT] = {
     /* MODMENU_BEACON_MODE_STEREO */ { "Stereo", "Stéréo", "Estéreo", "Stereo", "Stereo", "Estéreo", "Stereo", "Stereo", "Stereo", "Стерео", "Стерео", "ステレオ", "스테레오", "立體聲", "立体声" },
     /* MODMENU_BEACON_MODE_MONO */ { "Mono, turn tones", "Mono, tonalités de virage", "Mono, tonos de giro", "Mono, Abbiegetöne", "Mono, toni di svolta", "Mono, tons de curva", "Mono, bochttonen", "Mono, tony zakrętów", "Mono, dönüş tonları", "Моно, сигналы поворота", "Моно, сигнали повороту", "モノラル、曲がり角トーン", "모노, 회전 신호음", "單聲道，轉彎提示音", "单声道，转弯提示音" },
     /* POI_DIR_STEPS */ { "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}" },
+    /* POI_PATH_BLOCKED */ { "Path blocked", "Chemin bloqué", "Camino bloqueado", "Weg blockiert", "Percorso bloccato", "Caminho bloqueado", "Pad geblokkeerd", "Droga zablokowana", "Yol engelli", "Путь заблокирован", "Шлях заблоковано", "道がふさがれています", "길이 막혔습니다", "道路受阻", "道路受阻" },
 };
 
 struct ModNamedTranslation {
