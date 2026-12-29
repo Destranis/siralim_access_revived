@@ -61,6 +61,8 @@ General and Help:
 - F4 / Shift + F4: Next / previous voice of the current speech engine
 - F6 / Shift + F6: Faster / slower speech (saved)
 F2 Mod Settings also has rows for the speech engine, voice and rate.
+On macOS, pressing any key stops the current speech and drops the text
+still queued (text queued without a key press keeps queueing as usual).
 
 Navigation and Exploration (active during overworld/dungeon movement):
 - Right bracket (]): Select the next point of interest (the list is

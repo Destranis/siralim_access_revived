@@ -312,6 +312,13 @@ public:
     bool IsReader() const { return (features_ & PRISM_BACKEND_IS_SCREEN_READER) != 0; }
     int Preferred() const { return preferred_; }
 
+    // Stops the current speech and drops everything the backend still has queued.
+    void Stop() {
+        if (!backend_) return;
+        const PrismError err = api_.backend_stop(backend_);
+        if (err != PRISM_OK) log_.Debug("Speech: stop failed: " + ErrorText(err));
+    }
+
     bool SupportsRate() const { return (features_ & PRISM_BACKEND_SUPPORTS_SET_RATE) != 0; }
     bool SupportsVoices() const {
         return (features_ & PRISM_BACKEND_SUPPORTS_COUNT_VOICES) &&
@@ -508,7 +515,7 @@ private:
 
 // A control request for the worker (engine switch, voice step, rate step, settings).
 struct Task {
-    enum Type { SetSettings, SetEngine, StepVoice, StepRate } type = SetSettings;
+    enum Type { SetSettings, SetEngine, StepVoice, StepRate, Interrupt } type = SetSettings;
     int intArg = 0;
     float floatArg = 0;
     std::string text;    // voice name
@@ -586,6 +593,17 @@ public:
         t.text2 = voiceLang;
         PushTask(t);
     }
+    // Stops the current speech and drops all queued text. New text queued afterwards speaks
+    // normally. Called when the user presses a key.
+    void Interrupt() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            queue_ = Queue();
+        }
+        Task t;
+        t.type = Task::Interrupt;
+        PushTask(t);
+    }
 
     // Takes one event for the main thread to announce. Returns false when there is none.
     bool PollEvent(Event& out) {
@@ -658,6 +676,9 @@ private:
             PushEvent(ev);
             break;
         }
+        case Task::Interrupt:
+            core.Stop();
+            break;
         case Task::StepRate: {
             float rate = 0;
             if (core.StepRate(t.floatArg, rate)) {

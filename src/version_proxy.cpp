@@ -18256,6 +18256,16 @@ static void RunModFrame(CInstance* self, CInstance* other) {
         // Results of speech settings changes (engine, voice, rate).
         PollSpeechEvents();
 
+#ifdef __APPLE__
+        // A key press stops the current announcement and drops all queued text, as a screen
+        // reader does. Text from this frame's key action is queued afterwards and speaks.
+        // Without a key press, text keeps queueing as usual.
+        if (MacAnyKeyJustPressed()) {
+            if (g_speech) g_speech->Interrupt();
+            DebugLog("[SPEECH] interrupted by key press");
+        }
+#endif
+
         // Graph A11y navigator (Phase 4). Dormant until screens are registered and
         // g_navEnabled is set — keeps the shipping heuristic mod behavior unchanged.
         if (g_navEnabled) {

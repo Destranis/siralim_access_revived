@@ -45,7 +45,9 @@ The Steam version for macOS is supported with the Apple silicon (arm64) build of
 
 Speech hotkeys: `F3` switches between VoiceOver and AVSpeech, `F4` / `Shift+F4` change the voice,
 `F6` / `Shift+F6` change the rate. The F2 Mod Settings menu has rows for the speech engine, voice
-and rate. All of them are saved in `siralim_access_config.ini` and can be rebound in F2.
+and rate. All of them are saved in `siralim_access_config.ini` and can be rebound in F2. On
+macOS, pressing any key stops the current announcement and drops the text still queued; text
+queued without a key press continues to queue as usual.
 
 The mod log is in the game container at
 `~/Library/Containers/com.thylacinestudios.siralimultimate/Data/Library/Application Support/SiralimAccess/accessibility_proxy.log`.

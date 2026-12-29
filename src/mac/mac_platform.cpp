@@ -231,10 +231,37 @@ SHORT GetAsyncKeyState(int vk) {
     }
     CGEventSourceStateID src = kCGEventSourceStateCombinedSessionState;
     // The game's own window is focused, so the global state is also the game's state.
+    // Windows reports both key sides for the generic modifier keys (VK_SHIFT, VK_CONTROL,
+    // VK_MENU). The physical map only has VK_L.../VK_R..., so check both sides here.
+    if (vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU) {
+        int left = 0, right = 0;
+        if (vk == VK_SHIFT)   { left = 56; right = 60; }
+        if (vk == VK_CONTROL) { left = 59; right = 62; }
+        if (vk == VK_MENU)    { left = 58; right = 61; }
+        if (CGEventSourceKeyState(src, (CGKeyCode)left) || CGEventSourceKeyState(src, (CGKeyCode)right))
+            return (SHORT)0x8000;
+        return 0;
+    }
     if (vk >= 0 && vk < 256 && vkToKey[vk] > 0) {
         if (CGEventSourceKeyState(src, (CGKeyCode)(vkToKey[vk] - 1))) return (SHORT)0x8000;
     }
     return (SHORT)(own[vk & 0xFF] ? 0x8000 : 0);
+}
+
+// True once for each new key press (any key, including modifiers). Used to interrupt speech:
+// a key press stops the current announcement and drops the text still queued.
+bool MacAnyKeyJustPressed(void) {
+    static bool prev[128] = {};
+    static bool first = true;
+    CGEventSourceStateID src = kCGEventSourceStateCombinedSessionState;
+    bool pressed = false;
+    for (int key = 0; key < 128; key++) {
+        bool down = CGEventSourceKeyState(src, (CGKeyCode)key);
+        if (down && !prev[key] && !first) pressed = true;
+        prev[key] = down;
+    }
+    first = false;
+    return pressed;
 }
 
 // ============================================================

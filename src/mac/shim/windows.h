@@ -338,3 +338,4 @@ LONG_PTR SetWindowLongPtrW(HWND h, int index, LONG_PTR value);
 LRESULT CallWindowProcW(WNDPROC prev, HWND h, UINT msg, WPARAM wp, LPARAM lp);
 LRESULT DefWindowProcW(HWND h, UINT msg, WPARAM wp, LPARAM lp);
 SHORT GetKeyState(int vk);
+bool MacAnyKeyJustPressed(void);
