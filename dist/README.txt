@@ -56,6 +56,13 @@ General and Help:
 - F1: Speak all current mod keybindings
 - F12: Toggle debug logging (writes accessibility_proxy.log in the
   game folder)
+- F3: Switch speech engine between the screen reader and the built-in
+  voice (on macOS: VoiceOver <-> AVSpeech). The choice is saved.
+- F4 / Shift + F4: Next / previous voice of the current speech engine
+- F6 / Shift + F6: Faster / slower speech (saved)
+F2 Mod Settings also has rows for the speech engine, voice and rate.
+On macOS, pressing any key stops the current speech and drops the text
+still queued (text queued without a key press keeps queueing as usual).
 
 Navigation and Exploration (active during overworld/dungeon movement):
 - Right bracket (]): Select the next point of interest (the list is
@@ -191,3 +198,16 @@ TROUBLESHOOTING
   game folder.
 - Safe proxy design: version.dll is a standalone static DLL proxy and
   does not modify SiralimUltimate.exe or any game files.
+
+
+macOS (Steam)
+=============
+
+The Apple silicon (arm64) Steam version is supported. Install with
+src/install-mac.sh from the source repository (see README.md). The
+installer modifies the installed game in place; it does not make a
+second copy. To restore the original game, use Steam: right-click
+Siralim Ultimate, Properties, Installed Files, then Verify integrity
+of game files. On macOS the mod log is in the game container at
+~/Library/Containers/com.thylacinestudios.siralimultimate/Data/Library/
+Application Support/SiralimAccess/accessibility_proxy.log

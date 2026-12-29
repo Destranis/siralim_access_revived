@@ -32,6 +32,9 @@
 #ifndef MOD_VERSION
 #define MOD_VERSION "dev"
 #endif
+#ifdef __APPLE__
+#include "mac/mac_bridge.h"
+#endif
 #include "spec_data.h"
 #include "tutorial_data.h"
 #include "realm_format.h"
@@ -99,6 +102,36 @@ static bool ExtractCsvColumn(const char* line, int colIdx, char* out, int outSiz
 }
 
 // ============================================================
+// File locations
+// ============================================================
+
+// The Windows build keeps its CSV files next to the game exe. The macOS build keeps them next to
+// the mod dylib (inside the app bundle) and writes the log and the config where the sandbox allows it.
+static void ModFilePath(char* out, size_t size, const char* relative) {
+    char base[MAX_PATH];
+    GetModuleFileNameA(NULL, base, MAX_PATH);
+    char* slash = strrchr(base, '/');
+    char* backslash = strrchr(base, '\\');
+    if (backslash && (!slash || backslash > slash)) slash = backslash;
+    if (slash) *slash = '\0'; else base[0] = '\0';
+    snprintf(out, size, "%s/%s", base, relative);
+}
+
+// A writable folder for the log and the config. On Windows that is the game folder.
+static void ModWritablePath(char* out, size_t size, const char* name) {
+#ifdef __APPLE__
+    const char* home = getenv("HOME");
+    snprintf(out, size, "%s/Library/Application Support", home ? home : "/tmp");
+    mkdir(out, 0755);
+    snprintf(out + strlen(out), size - strlen(out), "/SiralimAccess");
+    mkdir(out, 0755);
+    snprintf(out + strlen(out), size - strlen(out), "/%s", name);
+#else
+    ModFilePath(out, size, name);
+#endif
+}
+
+// ============================================================
 // Creature name lookup — maps creature IDs to names from CSV
 // ============================================================
 
@@ -119,11 +152,7 @@ static void LoadCreatureNames() {
     g_creatureNameCount = 0;
 
     char csvPath[MAX_PATH];
-    GetModuleFileNameA(NULL, csvPath, MAX_PATH);
-    char* lastSlash = strrchr(csvPath, '\\');
-    if (lastSlash) {
-        strcpy(lastSlash + 1, "localization\\creatures.csv");
-    }
+    ModFilePath(csvPath, sizeof csvPath, "localization/creatures.csv");
 
     FILE* f = fopen(csvPath, "r");
     if (!f) return;
@@ -177,9 +206,7 @@ static void LoadGodNames() {
         g_godNames[i][sizeof(g_godNames[i]) - 1] = '\0';
     }
     char csvPath[MAX_PATH];
-    GetModuleFileNameA(NULL, csvPath, MAX_PATH);
-    char* lastSlash = strrchr(csvPath, '\\');
-    if (lastSlash) strcpy(lastSlash + 1, "localization\\vocabulary.csv");
+    ModFilePath(csvPath, sizeof csvPath, "localization/vocabulary.csv");
     FILE* f = fopen(csvPath, "r");
     if (!f) return;
     char line[4096];
@@ -251,9 +278,7 @@ static void LoadClassNames() {
         g_classNames[i][sizeof(g_classNames[i]) - 1] = '\0';
     }
     char csvPath[MAX_PATH];
-    GetModuleFileNameA(NULL, csvPath, MAX_PATH);
-    char* lastSlash = strrchr(csvPath, '\\');
-    if (lastSlash) strcpy(lastSlash + 1, "localization\\vocabulary.csv");
+    ModFilePath(csvPath, sizeof csvPath, "localization/vocabulary.csv");
     FILE* f = fopen(csvPath, "r");
     if (!f) return;
     char line[4096];
@@ -356,11 +381,7 @@ static void LoadLocalizedSpecData() {
     memset(g_localSpecNames, 0, sizeof(g_localSpecNames));
 
     char csvPath[MAX_PATH];
-    GetModuleFileNameA(NULL, csvPath, MAX_PATH);
-    char* lastSlash = strrchr(csvPath, '\\');
-    if (lastSlash) {
-        strcpy(lastSlash + 1, "localization\\ui.csv");
-    }
+    ModFilePath(csvPath, sizeof csvPath, "localization/ui.csv");
 
     FILE* f = fopen(csvPath, "r");
     if (!f) return;
@@ -434,10 +455,8 @@ static void LoadLocalizedSpecData() {
 
     // Load localized specialization names from vocabulary.csv (matches g_specData[i].className in col 2)
     char vocabPath[MAX_PATH];
-    GetModuleFileNameA(NULL, vocabPath, MAX_PATH);
-    char* vSlash = strrchr(vocabPath, '\\');
-    if (vSlash) {
-        strcpy(vSlash + 1, "localization\\vocabulary.csv");
+    ModFilePath(vocabPath, sizeof vocabPath, "localization/vocabulary.csv");
+    {
         FILE* vf = fopen(vocabPath, "r");
         if (vf) {
             char vline[4096];
@@ -542,17 +561,20 @@ static void WriteLogLine(const char* fmt, va_list args) {
     struct tm* t = localtime(&now);
     fprintf(g_logFile, "[%02d:%02d:%02d] %s\n", t->tm_hour, t->tm_min, t->tm_sec, line.c_str());
     fflush(g_logFile);
+#ifdef __APPLE__
+    // The macOS sandbox folder is not readable from a terminal, so also write the line to stderr.
+    fprintf(stderr, "[%02d:%02d:%02d] %s\n", t->tm_hour, t->tm_min, t->tm_sec, line.c_str());
+    fflush(stderr);
+#endif
 }
 
 static void LogMsg(const char* fmt, ...) {
     if (!g_logFile) {
         char logPath[MAX_PATH];
-        GetModuleFileNameA(NULL, logPath, MAX_PATH);
-        char* lastSlash = strrchr(logPath, '\\');
-        if (lastSlash) {
-            strcpy(lastSlash + 1, "accessibility_proxy.log");
-        }
+        ModWritablePath(logPath, sizeof logPath, "accessibility_proxy.log");
         g_logFile = fopen(logPath, "a");
+        // The sandbox log folder is not readable from a terminal, so mirror to stderr.
+        if (g_logFile) { fprintf(stderr, "[mod] log file: %s\n", logPath); fflush(stderr); }
     }
     if (g_logFile) {
         va_list args;
@@ -578,9 +600,29 @@ static void DebugLog(const char* fmt, ...) {
 
 static speech::Worker* g_speech = nullptr;   // never deleted, see speech.h
 
-// Starts the speech thread. prism.dll is expected next to the game exe, like version.dll.
+// Speech state shown in the mod menu and changed by the speech hotkeys. Updated from the speech
+// thread's events in PollSpeechEvents().
+static std::string g_speechActiveName;       // Prism backend name, e.g. "AVSpeech" or "VoiceOver (macOS)"
+static std::string g_speechVoiceName;        // current voice name
+static std::string g_speechVoiceLang;        // current voice language
+static int  g_speechVoiceIndex   = -1;
+static int  g_speechVoiceCount   = 0;
+static int  g_speechRatePct      = 50;
+static bool g_speechIsReader     = false;
+static bool g_speechOwnerAsked   = false;    // announce the next engine result (user pressed a key)
+
+static void ApplySpeechConfig();
+
+// Starts the speech thread. Prism is expected next to the mod (prism.dll on Windows,
+// libprism.dylib on macOS).
 static void InitSpeech() {
     if (g_speech) return;
+#ifdef __APPLE__
+    char prismPath[MAX_PATH];
+    ModFilePath(prismPath, sizeof prismPath, "libprism.dylib");
+    std::wstring dll;
+    for (const char* p = prismPath; *p; ++p) dll.push_back((wchar_t)(unsigned char)*p);
+#else
     wchar_t path[MAX_PATH];
     const DWORD len = GetModuleFileNameW(NULL, path, MAX_PATH);
     if (len == 0 || len >= MAX_PATH) {
@@ -590,6 +632,7 @@ static void InitSpeech() {
     std::wstring dll(path, len);
     dll.resize(dll.find_last_of(L'\\') + 1);
     dll += L"prism.dll";
+#endif
 
     speech::Log log;
     log.info  = [](const char* line) { LogMsg("%s", line); };
@@ -601,6 +644,7 @@ static void InitSpeech() {
         return;
     }
     g_speech = worker;
+    ApplySpeechConfig();
 }
 
 // Expand common Siralim inline icon tags into localized readable words (stats, arrows, resources, history).
@@ -1122,6 +1166,7 @@ static inline bool KernelScreenActive() {
     return g_navEnabled && g_screenMgr && g_screenMgr->Top() != nullptr;
 }
 
+#ifndef __APPLE__
 // ============================================================
 // Original version.dll forwarding
 // ============================================================
@@ -1273,6 +1318,8 @@ typedef LONG (NTAPI *LdrRegisterDllNotification_t)(
     PVOID* Cookie
 );
 
+#endif  // !__APPLE__
+
 // ============================================================
 // GameMaker types
 // ============================================================
@@ -1314,6 +1361,7 @@ static void** g_yyInterface = NULL;
 static unsigned long long g_yyInterfaceSize = 0;
 static volatile bool g_interfaceCaptured = false;
 
+#ifndef __APPLE__
 // ============================================================
 // Reusable inline hook (x64, 14-byte absolute jump)
 // ============================================================
@@ -1371,6 +1419,8 @@ static InlineHook g_hookExtInit = {};
 // Hook slot for steam_gml_update (permanent, per-frame)
 static InlineHook g_hookSteamUpdate = {};
 static BYTE* g_steamUpdateAddr = NULL; // saved during DLL load notification
+
+#endif  // !__APPLE__
 
 // ============================================================
 // YYRunnerInterface function types and cached pointers
@@ -1517,7 +1567,29 @@ static GM_BuiltinFunc g_fn_io_clear = NULL;
 static GM_BuiltinFunc g_fn_window_handle = NULL;
 
 // Compiled YYC script & context helpers (verified from obj_artifactbox_Draw_64 in SiralimUltimate.exe)
+#ifdef __APPLE__
+// macOS: the GML scripts are not exported as native pointers. Each script is called through the
+// runner by its runtime id, which Script_Find_Id gives us from the script's own name.
+extern "C" void MacCallScript(int id, void* self, void* other, RValue* result, int argc, void** argv);
+extern "C" int MacResolveScriptByName(const char* name);
+struct MacGmlScript {
+    int id = 0;
+    MacGmlScript() = default;
+    MacGmlScript(int v) : id(v) {}
+    MacGmlScript& operator=(int v) { id = v; return *this; }
+    explicit operator bool() const { return id > 0; }
+    bool operator==(const MacGmlScript& o) const { return id == o.id; }
+    bool operator!=(const MacGmlScript& o) const { return id != o.id; }
+    RValue* operator()(CInstance* self, CInstance* other, RValue& result, int argc, RValue** argv) {
+        result.i64 = 0; result.flags = 0; result.kind = 0;
+        MacCallScript(id, self, other, &result, argc, (void**)argv);
+        return &result;
+    }
+};
+#define YYGML_ScriptFn MacGmlScript
+#else
 typedef RValue* (__cdecl *YYGML_ScriptFn)(CInstance* self, CInstance* other, RValue& result, int argc, RValue** argv);
+#endif
 typedef void    (__cdecl *YYGML_PushCtxFn)(CInstance* self);
 typedef void    (__cdecl *YYGML_PopCtxFn)(int count);
 typedef void    (__cdecl *YYGML_FreeRVFn)(RValue* rv);
@@ -7491,10 +7563,7 @@ static void LoadTutorialCsvFallback() {
     g_tutCsvMap.clear();
 
     char csvPath[MAX_PATH];
-    GetModuleFileNameA(NULL, csvPath, MAX_PATH);
-    char* lastSlash = strrchr(csvPath, '\\');
-    if (!lastSlash) return;
-    strcpy(lastSlash + 1, "localization\\ui.csv");
+    ModFilePath(csvPath, sizeof csvPath, "localization/ui.csv");
 
     std::ifstream f(csvPath, std::ios::in);
     if (!f.is_open()) return;
@@ -16927,9 +16996,7 @@ static bool      g_modConfigLoaded = false;
 static const char* GetModConfigPath() {
     static char path[MAX_PATH] = "";
     if (!path[0]) {
-        GetModuleFileNameA(NULL, path, MAX_PATH);
-        char* lastSlash = strrchr(path, '\\');
-        if (lastSlash) strcpy(lastSlash + 1, "siralim_access_config.ini");
+        ModWritablePath(path, sizeof path, "siralim_access_config.ini");
     }
     return path;
 }
@@ -16955,6 +17022,91 @@ static void SaveModConfig() {
     }
 }
 
+// Sends the saved speech settings to the speech thread (called once the worker exists).
+static void ApplySpeechConfig() {
+    if (!g_speech) return;
+    g_speechRatePct = ClampSpeechRatePct(g_modConfig.speechRatePct);
+    g_speech->SetSettings(g_speechRatePct / 100.0f, g_modConfig.speechVoiceName, g_modConfig.speechVoiceLang);
+    if (g_modConfig.speechEngine != 0) g_speech->SetEngine(g_modConfig.speechEngine);
+}
+
+// Speech voice line: "Samantha, en-US, 2 of 267".
+static std::string FormatSpeechVoiceLine() {
+    if (g_speechVoiceCount <= 0 || g_speechVoiceName.empty()) return std::string();
+    std::string out = g_speechVoiceName;
+    if (!g_speechVoiceLang.empty()) out += ", " + g_speechVoiceLang;
+    out += ", " + std::to_string(g_speechVoiceIndex + 1) + " of " + std::to_string(g_speechVoiceCount);
+    return out;
+}
+
+// Announces the results of speech settings changes (engine switch, voice step, rate step).
+static void PollSpeechEvents() {
+    if (!g_speech) return;
+    speech::Event ev;
+    while (g_speech->PollEvent(ev)) {
+        switch (ev.kind) {
+        case speech::Event::EngineChanged:
+            g_speechActiveName = ev.name;
+            g_speechIsReader = ev.reader;
+            g_speechVoiceName = ev.voiceName;
+            g_speechVoiceLang = ev.language;
+            g_speechVoiceIndex = ev.index;
+            g_speechVoiceCount = ev.count;
+            LogMsg("Speech engine: %s (reader=%d voices=%d)", ev.name.c_str(), ev.reader ? 1 : 0, ev.count);
+            if (g_speechOwnerAsked) {
+                g_speechOwnerAsked = false;
+                SpeakText(TrFmt(MSTR_SPEECH_ENGINE_IS, ev.name).c_str(), true);
+            }
+            break;
+        case speech::Event::NoEngine:
+            g_speechOwnerAsked = false;
+            SpeakText(Tr(MSTR_SPEECH_NO_ENGINE), true);
+            break;
+        case speech::Event::NoReader:
+            g_speechOwnerAsked = false;
+            SpeakText(Tr(MSTR_SPEECH_NO_READER), true);
+            break;
+        case speech::Event::VoiceChanged: {
+            g_speechVoiceName = ev.name;
+            g_speechVoiceLang = ev.language;
+            g_speechVoiceIndex = ev.index;
+            g_speechVoiceCount = ev.count;
+            g_modConfig.speechVoiceName = ev.name;
+            g_modConfig.speechVoiceLang = ev.language;
+            SaveModConfig();
+            SpeakText(TrFmt(MSTR_SPEECH_VOICE_IS, FormatSpeechVoiceLine()).c_str(), true);
+            break;
+        }
+        case speech::Event::NoVoice:
+            SpeakText(Tr(MSTR_SPEECH_NO_VOICE), true);
+            break;
+        case speech::Event::VoiceFailed:
+            SpeakText(Tr(MSTR_SPEECH_VOICE_FAILED), true);
+            break;
+        case speech::Event::RateChanged:
+            g_speechRatePct = ev.value;
+            g_modConfig.speechRatePct = ev.value;
+            SaveModConfig();
+            SpeakText(TrFmt(MSTR_SPEECH_RATE_IS, std::to_string(ev.value)).c_str(), true);
+            break;
+        case speech::Event::NoRate:
+            SpeakText(Tr(MSTR_SPEECH_NO_RATE), true);
+            break;
+        case speech::Event::RateFailed:
+            SpeakText(Tr(MSTR_SPEECH_RATE_FAILED), true);
+            break;
+        }
+    }
+}
+
+// Asks the speech thread to switch to the preferred backend (0 auto, 1 AVSpeech/SAPI, 2 screen reader).
+static void RequestSpeechEngine(int pref) {
+    if (!g_speech) return;
+    g_speechOwnerAsked = true;
+    g_speech->SetEngine(pref);
+}
+
+
 // --- Win32 WndProc subclassing for complete input isolation while Mod Settings is open ---
 struct ModMenuKeyEvent {
     int  vk;
@@ -16975,9 +17127,12 @@ static std::vector<ModMenuKeyEvent> g_modMenuKeyQueue;
 static std::vector<ModMenuKeyEvent> g_hotkeyQueue;
 
 // Menu cursor & modal sub-states (main thread only)
-static const int MODMENU_ITEM_BEACON_VOL  = 0;
-static const int MODMENU_ITEM_BEACON_MODE = 1;
-static const int MODMENU_ITEM_FIRST_KEY   = 2;
+static const int MODMENU_ITEM_SPEECH_ENGINE = 0;
+static const int MODMENU_ITEM_SPEECH_VOICE  = 1;
+static const int MODMENU_ITEM_SPEECH_RATE   = 2;
+static const int MODMENU_ITEM_BEACON_VOL    = 3;
+static const int MODMENU_ITEM_BEACON_MODE   = 4;
+static const int MODMENU_ITEM_FIRST_KEY     = 5;
 static const int MODMENU_ITEM_RESET_ALL   = MODMENU_ITEM_FIRST_KEY + MOD_ACT_COUNT;
 static const int MODMENU_ITEM_CLOSE       = MODMENU_ITEM_RESET_ALL + 1;
 static const int MODMENU_ITEM_COUNT       = MODMENU_ITEM_CLOSE + 1;
@@ -17106,6 +17261,34 @@ static void UninstallGameWndProcHook() {
     g_origWndProc = NULL;
 }
 
+#ifdef __APPLE__
+// macOS has no window procedure to catch key presses, so the open mod menu polls the keyboard
+// and queues fresh key presses (same event type the Windows WndProc hook produces).
+static bool s_macMenuPrev[256] = {};
+static void PollMacModMenuKeys() {
+    if (g_frameCount <= g_modMenuOpenFrame) return;   // skip the opening key press
+    const bool ctrl  = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+    const bool shift = (GetAsyncKeyState(VK_SHIFT)   & 0x8000) != 0;
+    const bool alt   = (GetAsyncKeyState(VK_MENU)    & 0x8000) != 0;
+    for (int vk = 1; vk < 256; vk++) {
+        if (IsModifierVk(vk)) continue;
+        const bool down = (GetAsyncKeyState(vk) & 0x8000) != 0;
+        const bool just = down && !s_macMenuPrev[vk];
+        s_macMenuPrev[vk] = down;
+        if (!just) continue;
+        if (vk == g_modMenuIgnoreVkUntilUp) continue;
+        ModMenuKeyEvent ev;
+        ev.vk = vk;
+        ev.ctrl = ctrl;
+        ev.shift = shift;
+        ev.alt = alt;
+        ev.isRepeat = false;
+        std::lock_guard<std::mutex> lk(g_modMenuKeyMx);
+        if (g_modMenuKeyQueue.size() < 64) g_modMenuKeyQueue.push_back(ev);
+    }
+}
+#endif
+
 static void OpenModMenu(CInstance* self, CInstance* other) {
     LoadModConfig();
     EnsureGameWndProcHooked(self, other);
@@ -17115,6 +17298,9 @@ static void OpenModMenu(CInstance* self, CInstance* other) {
         g_hotkeyQueue.clear();
     }
     memset(g_keyPrev, 0, sizeof(g_keyPrev));
+#ifdef __APPLE__
+    memset(s_macMenuPrev, 0, sizeof(s_macMenuPrev));
+#endif
     g_modMenuIndex           = 0;
     g_modMenuCapturing       = false;
     g_modMenuResetConfirm    = false;
@@ -17144,6 +17330,18 @@ static void CloseModMenu(CInstance* self, CInstance* other) {
 }
 
 static std::string ModMenuItemLabel(int idx) {
+    if (idx == MODMENU_ITEM_SPEECH_ENGINE) {
+        std::string v = g_speechActiveName.empty() ? std::string(Tr(MSTR_SPEECH_UNAVAILABLE)) : g_speechActiveName;
+        return std::string(Tr(MSTR_MODMENU_SPEECH_ENGINE)) + ", " + v;
+    }
+    if (idx == MODMENU_ITEM_SPEECH_VOICE) {
+        std::string v = FormatSpeechVoiceLine();
+        if (v.empty()) v = std::string(Tr(MSTR_SPEECH_NO_VOICE));
+        return std::string(Tr(MSTR_MODMENU_SPEECH_VOICE)) + ", " + v;
+    }
+    if (idx == MODMENU_ITEM_SPEECH_RATE) {
+        return std::string(Tr(MSTR_MODMENU_SPEECH_RATE)) + ", " + std::to_string(g_speechRatePct) + "%";
+    }
     if (idx == MODMENU_ITEM_BEACON_VOL) {
         return std::string(Tr(MSTR_MODMENU_BEACON_VOL)) + ", " + FormatBeaconVolumeValue(g_modConfig.beaconVolume);
     }
@@ -17189,6 +17387,13 @@ static void RegisterModMenuScreen(nav::ScreenManager& mgr) {
     g_modMenuScreen.OnPush         = []() { RefreshModMenuTitle(); g_modMenuSyncedIndex = -999; };
     g_modMenuScreen.OnFocus        = []() { ModMenuSync(true); };
     mgr.Register(&g_modMenuScreen);
+}
+
+static void SetModMenuSpeechEngine(int pref) {
+    pref = (pref == 1 || pref == 2) ? pref : 0;
+    g_modConfig.speechEngine = pref;
+    SaveModConfig();
+    RequestSpeechEngine(pref);
 }
 
 static void AdjustModMenuBeaconVolume(int newVol) {
@@ -17313,6 +17518,54 @@ static void ProcessModMenuKeyEvent(const ModMenuKeyEvent& ev, CInstance* self, C
         return;
     }
 
+    // 3b. Speech engine row: Left/Right/Enter/Space cycle Auto -> AVSpeech/SAPI -> screen reader
+    if (g_modMenuIndex == MODMENU_ITEM_SPEECH_ENGINE) {
+        if (ev.isRepeat) return;
+        if ((ev.vk == VK_LEFT || ev.vk == VK_RIGHT || ev.vk == VK_RETURN || ev.vk == VK_SPACE) &&
+            !ev.ctrl && !ev.alt) {
+            int next = ev.vk == VK_LEFT ? (g_modConfig.speechEngine + 2) % 3
+                                        : (g_modConfig.speechEngine + 1) % 3;
+            SetModMenuSpeechEngine(next);
+        }
+        return;
+    }
+
+    // 3c. Speech voice row: Left/Right/Enter/Space step through the engine's voice list
+    if (g_modMenuIndex == MODMENU_ITEM_SPEECH_VOICE) {
+        if (g_speech && (ev.vk == VK_LEFT || ev.vk == VK_RIGHT || ev.vk == VK_RETURN || ev.vk == VK_SPACE) &&
+            !ev.ctrl && !ev.alt) {
+            g_speech->StepVoice((ev.vk == VK_LEFT) ? -1 : +1);
+        }
+        return;
+    }
+
+    // 3d. Speech rate row: Left/Right change the rate (Shift = bigger step), Delete resets to 50%
+    if (g_modMenuIndex == MODMENU_ITEM_SPEECH_RATE) {
+        if (!g_speech) return;
+        float step = (ev.shift ? 10.0f : 5.0f) / 100.0f;
+        if (ev.vk == VK_LEFT && !ev.ctrl && !ev.alt) {
+            g_speech->StepRate(-step);
+            return;
+        }
+        if (ev.vk == VK_RIGHT && !ev.ctrl && !ev.alt) {
+            g_speech->StepRate(+step);
+            return;
+        }
+        if (!ev.isRepeat && ev.vk == VK_RETURN && !ev.ctrl && !ev.alt) {
+            g_speech->StepRate((50 - g_speechRatePct) / 100.0f);
+            return;
+        }
+        if (!ev.isRepeat && ev.vk == VK_SPACE && !ev.ctrl && !ev.alt) {
+            g_speech->StepRate(+step);
+            return;
+        }
+        if (!ev.isRepeat && ev.vk == VK_DELETE && !ev.ctrl && !ev.alt) {
+            g_speech->StepRate((50 - g_speechRatePct) / 100.0f);
+            return;
+        }
+        return;
+    }
+
     // 4. Beacon volume slider controls (item 0)
     if (g_modMenuIndex == MODMENU_ITEM_BEACON_VOL) {
         int step = ev.shift ? 10 : 5;
@@ -17397,6 +17650,7 @@ static void ProcessModMenuKeyEvent(const ModMenuKeyEvent& ev, CInstance* self, C
                 g_modMenuResetConfirm = false;
                 g_modConfig.ResetDefaults();
                 SaveModConfig();
+                ApplySpeechConfig();
                 SpeakText(Tr(MSTR_MODMENU_RESET_ALL_DONE), true);
             }
         }
@@ -17418,6 +17672,9 @@ static void TickModMenu(CInstance* self, CInstance* other) {
     if (g_modMenuOpen) {
         EnsureGameWndProcHooked(self, other);
         CallGameIoClear(self, other);
+#ifdef __APPLE__
+        if (!g_gameHwnd) PollMacModMenuKeys();
+#endif
         // Safety net: clear the opening-key guard once the physical key is released
         int igVk = g_modMenuIgnoreVkUntilUp;
         if (igVk > 0 && (g_frameCount - g_modMenuOpenFrame) >= 6 &&
@@ -17516,24 +17773,131 @@ static ModAction ProcessInputKeys() {
 // Phase 3: Per-frame main-thread hook (steam_update)
 // ============================================================
 
-static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CInstance* other, int argc, RValue* args) {
-    // Unhook -> call original -> do our work -> rehook
-    // Safe because steam_update is only called from the main thread.
-    g_hookSteamUpdate.Remove();
-    SteamExtFunc origFunc = (SteamExtFunc)g_hookSteamUpdate.target;
-    origFunc(result, self, other, argc, args);
-
+// Runs one frame of mod work. On Windows this is called from the steam_update hook, on macOS from
+// the MainLoop_Process hook.
+static void RunModFrame(CInstance* self, CInstance* other) {
     g_frameCount++;
 
     switch (g_probePhase) {
 
     case PROBE_SETUP: {
+        LogMsg("PROBE_SETUP at frame=%d", g_frameCount);
         // Instant setup using hardcoded exe-relative offsets (no scanning needed)
         g_savedSelf = self;
         g_savedOther = other;
 
         InitSpeech();
 
+#ifdef __APPLE__
+        // macOS: resolve the GML builtins by their exported names and the GML scripts by name
+        // through the runner's script table. No fixed addresses are needed.
+        struct { const char* name; GM_BuiltinFunc* out; } builtins[] = {
+            { "ShowDebugMessage", &g_fn_show_debug_message },
+            { "VariableGlobalGet", &g_fn_variable_global_get },
+            { "VariableGlobalSet", &g_fn_variable_global_set },
+            { "VariableGlobalExists", &g_fn_variable_global_exists },
+            { "VariableGlobalGetNames", &g_fn_variable_global_get_names },
+            { "VariableInstanceGet", &g_fn_variable_instance_get },
+            { "VariableInstanceExists", &g_fn_variable_instance_exists },
+            { "VariableInstanceGetNames", &g_fn_variable_instance_get_names },
+            { "InstanceFind", &g_fn_instance_find },
+            { "InstanceNumber", &g_fn_instance_number },
+            { "InstanceExists", &g_fn_instance_exists },
+            { "ObjectGetName", &g_fn_object_get_name },
+            { "ObjectIsAncestor", &g_fn_object_is_ancestor },
+            { "RoomGetName", &g_fn_room_get_name },
+            { "DsMapFindValue", &g_fn_ds_map_find_value },
+            { "DsListSize", &g_fn_ds_list_size },
+            { "DsListFindValue", &g_fn_ds_list_find_value },
+            { "DsListFindIndex", &g_fn_ds_list_find_index },
+            { "PositionMeeting", &g_fn_position_meeting },
+            { "InstancePosition", &g_fn_instance_position },
+            { "PlaceFree", &g_fn_place_free },
+            { "IoClear", &g_fn_io_clear },
+        };
+        int found = 0, ngood = 0;
+        for (auto& b : builtins) {
+            *b.out = (GM_BuiltinFunc)MacResolveBuiltin(b.name);
+            ngood++;
+            if (*b.out) found++; else LogMsg("  builtin %s MISSING", b.name);
+        }
+        g_fn_window_handle = NULL;
+        LogMsg("  %d/%d builtins resolved", found, ngood);
+
+        struct { const char* name; MacGmlScript* out; } scripts[] = {
+            { "inv_ItemGetName", &g_fn_inv_ItemGetName },
+            { "inv_ItemGetDescription", &g_fn_inv_ItemGetDescription },
+            { "inv_ArtifactStatString", &g_fn_inv_ArtifactStatString },
+            { "inv_NetherStoneStatString", &g_fn_inv_NetherStoneStatString },
+            { "scr_RawConditionName", &g_fn_scr_RawConditionName },
+            { "scr_ConditionDesc", &g_fn_scr_ConditionDesc },
+            { "lcz", &g_fn_lcz },
+            { "process_all_macros", &g_fn_process_all_macros },
+            { "process_complex_macros", &g_fn_process_complex_macros },
+            { "scr_BiomeName", &g_fn_scr_BiomeName },
+            { "scr_BiomeGod", &g_fn_scr_BiomeGod },
+            { "scr_RealmBoostName", &g_fn_scr_RealmBoostName },
+            { "scr_RealmPropertyName", &g_fn_scr_RealmPropertyName },
+            { "scr_GetEnemyLevelByRealmLevel", &g_fn_scr_GetEnemyLevel },
+            { "scr_PersonalityString", &g_fn_scr_PersonalityString },
+            { "scr_PersonalityStatIncrease", &g_fn_scr_PersonalityStatInc },
+            { "scr_PersonalityStatDecrease", &g_fn_scr_PersonalityStatDec },
+            { "scr_GetPlayTimeAsString", &g_fn_scr_GetPlayTimeAsString },
+            { "scr_PlayerName", &g_fn_scr_PlayerName },
+            { "scr_LangSpec", &g_fn_scr_LangSpec },
+            { "scr_SpecializationDesc", &g_fn_scr_SpecializationDesc },
+            { "scr_ProjectGetName", &g_fn_scr_ProjectGetName },
+            { "scr_ProjectItemName", &g_fn_scr_ProjectItemName },
+            { "scr_ProjectRequiredParts", &g_fn_scr_ProjectRequiredParts },
+            { "scr_ProjectRequiredDust", &g_fn_scr_ProjectRequiredDust },
+            { "scr_GodLevel", &g_fn_scr_GodLevel },
+            { "scr_NotificationText", &g_fn_scr_NotificationText },
+            { "scr_GodExpReq", &g_fn_scr_GodExpReq },
+            { "scr_FalseGodName", &g_fn_scr_FalseGodName },
+            { "scr_RuneName", &g_fn_scr_RuneName },
+            { "scr_RuneBonusRep", &g_fn_scr_RuneBonusRep },
+            { "scr_AchievementPoints", &g_fn_scr_AchievementPoints },
+            { "scr_AchievementPointsMax", &g_fn_scr_AchievementPointsMax },
+            { "scr_AchievementDone", &g_fn_scr_AchievementDone },
+            { "scr_LangRace", &g_fn_scr_LangRace },
+            { "scr_MasterKills", &g_fn_scr_MasterKills },
+            { "inv_SpellGemPropertyString", &g_fn_inv_SpellGemPropertyString },
+            { "inv_SpellGemCanHaveProperty", &g_fn_inv_SpellGemCanHaveProperty },
+            { "inv_SpellGemGetMaterialByStat", &g_fn_inv_SpellGemGetMaterialByStat },
+            { "scr_Key", &g_fn_scr_Key },
+            { "scr_GodBossName", &g_fn_scr_GodBossName },
+            { "scr_GodBattleLevel", &g_fn_scr_GodBattleLevel },
+            { "scr_FameLevel", &g_fn_scr_FameLevel },
+            { "scr_SpecializationPlaystyle", &g_fn_scr_SpecializationPlaystyle },
+            { "scr_SpecIsAscended", &g_fn_scr_SpecIsAscended },
+            { "scr_CreatureLevel", &g_fn_scr_CreatureLevel },
+            { "scr_CreatureClass", &g_fn_scr_CreatureClass },
+            { "scr_CritHasGodforge", &g_fn_scr_CritHasGodforge },
+            { "scr_RelicName", &g_fn_scr_RelicName },
+            { "scr_FalseGodLore", &g_fn_scr_FalseGodLore },
+            { "scr_ProjectMaxAmount", &g_fn_scr_ProjectMaxAmount },
+            { "scr_KnowledgeGetRank2", &g_fn_scr_KnowledgeGetRank2 },
+            { "inv_CardOwned", &g_fn_inv_CardOwned },
+            { "scr_TavernRuleDescription", &g_fn_scr_TavernRuleDescription },
+            { "scr_MacroGetEnglishLine", &g_fn_scr_MacroGetEnglishLine },
+            { "scr_WardrobeName", &g_fn_scr_WardrobeName },
+            { "inv_CardsInSet", &g_fn_inv_CardsInSet },
+            { "scr_DecorationName", &g_fn_scr_DecorationName },
+            { "scr_DecorationCatName", &g_fn_scr_DecorationCatName },
+        };
+        int sfound = 0, sgood = 0;
+        for (auto& sc : scripts) {
+            *sc.out = MacResolveScriptByName(sc.name);
+            sgood++;
+            if (*sc.out) sfound++; else LogMsg("  script %s MISSING", sc.name);
+        }
+        LogMsg("  %d/%d scripts resolved", sfound, sgood);
+        g_fn_push_ctx = NULL;
+        g_fn_pop_ctx = NULL;
+        g_fn_free_rvalue = NULL;
+        g_fn_inst_iter_init = NULL;
+        g_fn_inst_iter_first = NULL;
+#else
         HMODULE exeMod = GetModuleHandleA(NULL);
         g_exeBase = (BYTE*)exeMod;
         IMAGE_DOS_HEADER* dos = (IMAGE_DOS_HEADER*)exeMod;
@@ -17656,6 +18020,7 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
             (void*)g_fn_scr_RealmBoostName, (void*)g_fn_scr_RealmPropertyName, (void*)g_fn_scr_GetEnemyLevel,
             (void*)g_fn_scr_PersonalityString, (void*)g_fn_scr_PersonalityStatInc, (void*)g_fn_scr_PersonalityStatDec,
             (void*)g_fn_push_ctx, (void*)g_fn_pop_ctx, (void*)g_fn_free_rvalue);
+#endif  // __APPLE__
 
         // Quick test
         if (g_fn_show_debug_message && self) {
@@ -17888,6 +18253,19 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
 
     case PROBE_ACTIVE: {
 
+        // Results of speech settings changes (engine, voice, rate).
+        PollSpeechEvents();
+
+#ifdef __APPLE__
+        // A key press stops the current announcement and drops all queued text, as a screen
+        // reader does. Text from this frame's key action is queued afterwards and speaks.
+        // Without a key press, text keeps queueing as usual.
+        if (MacAnyKeyJustPressed()) {
+            if (g_speech) g_speech->Interrupt();
+            DebugLog("[SPEECH] interrupted by key press");
+        }
+#endif
+
         // Graph A11y navigator (Phase 4). Dormant until screens are registered and
         // g_navEnabled is set — keeps the shipping heuristic mod behavior unchanged.
         if (g_navEnabled) {
@@ -18119,6 +18497,28 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
                 g_debugMode = !g_debugMode;
                 LogMsg("Debug mode %s", g_debugMode ? "ON" : "OFF");
                 SpeakText(Tr(g_debugMode ? MSTR_DEBUG_ON : MSTR_DEBUG_OFF), true);
+                break;
+            case MOD_ACT_SPEECH_ENGINE: {
+                // F3: switch between the built-in speech engine (AVSpeech/SAPI) and the screen reader.
+                int next = g_speechIsReader ? 1 : 2;
+                if (g_speech) {
+                    g_modConfig.speechEngine = next;
+                    SaveModConfig();
+                    RequestSpeechEngine(next);
+                }
+                break;
+            }
+            case MOD_ACT_SPEECH_VOICE_NEXT:
+                if (g_speech) g_speech->StepVoice(+1);
+                break;
+            case MOD_ACT_SPEECH_VOICE_PREV:
+                if (g_speech) g_speech->StepVoice(-1);
+                break;
+            case MOD_ACT_SPEECH_RATE_UP:
+                if (g_speech) g_speech->StepRate(+0.05f);
+                break;
+            case MOD_ACT_SPEECH_RATE_DOWN:
+                if (g_speech) g_speech->StepRate(-0.05f);
                 break;
             case MOD_ACT_HELP: {
                 std::string helpText = FormatDynamicHelpText(g_modConfig);
@@ -19982,11 +20382,22 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
     default:
         break;
     }
+}
 
+#ifndef __APPLE__
+static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CInstance* other, int argc, RValue* args) {
+    // Unhook -> call original -> do our work -> rehook
+    // Safe because steam_update is only called from the main thread.
+    g_hookSteamUpdate.Remove();
+    SteamExtFunc origFunc = (SteamExtFunc)g_hookSteamUpdate.target;
+    origFunc(result, self, other, argc, args);
+    RunModFrame(self, other);
     // Reinstall the hook for the next frame
     g_hookSteamUpdate.Reinstall();
 }
+#endif
 
+#ifndef __APPLE__
 // ============================================================
 // Hooked YYExtensionInitialise (one-shot, captures interface)
 // ============================================================
@@ -20275,3 +20686,34 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
     }
     return TRUE;
 }
+#else  // __APPLE__
+
+// macOS entry: the mod is a dylib injected into the game. MainLoop_Process runs once per frame on
+// the main thread; the mod starts its work after the game has finished loading.
+static void MacFrameHook() {
+    RunModFrame(NULL, NULL);
+    // Start once the GameMaker runner has its globals and script table (frame ~180; 600 was the
+    // first safe value found, 180 still works and lets the mod read the first-run language screen).
+    if (g_probePhase == PROBE_WAIT && g_frameCount >= 180) {
+        g_probePhase = PROBE_SETUP;
+    }
+}
+
+__attribute__((constructor)) static void MacModLoad() {
+    LogMsg("=== Siralim Ultimate Accessibility Mod " MOD_VERSION " (macOS) loaded ===");
+    if (getenv("SIRALIM_DEBUG")) g_debugMode = true;
+    LoadModConfig();
+    StartBeaconThread();
+    void* target = MacMainLoopProcess();
+    if (!target) {
+        LogMsg("ERROR: MainLoop_Process not found");
+        return;
+    }
+    if (MacInstallFrameHook(target, MacFrameHook)) {
+        LogMsg("Frame hook installed at %p", target);
+    } else {
+        LogMsg("ERROR: could not install the frame hook");
+    }
+}
+
+#endif  // __APPLE__

@@ -107,6 +107,11 @@ enum ModAction {
     MOD_ACT_DETAIL_4,          // Ctrl+4 — Detail section 4 (Name or Extra info)
     MOD_ACT_DETAIL_LIST,       // Ctrl+0 — List available detail sections on screen
     MOD_ACT_DEBUG_TOGGLE,      // F12 — Toggle Debug Logging
+    MOD_ACT_SPEECH_ENGINE,     // F3 — Switch speech engine (VoiceOver <-> AVSpeech)
+    MOD_ACT_SPEECH_VOICE_NEXT, // F4 — Next speech voice
+    MOD_ACT_SPEECH_VOICE_PREV, // Shift+F4 — Previous speech voice
+    MOD_ACT_SPEECH_RATE_UP,    // F6 — Faster speech
+    MOD_ACT_SPEECH_RATE_DOWN,  // Shift+F6 — Slower speech
     MOD_ACT_COUNT
 };
 
@@ -153,6 +158,11 @@ static inline const char* ModActionIniKey(ModAction act) {
         case MOD_ACT_DETAIL_4:        return "detail_section_4";
         case MOD_ACT_DETAIL_LIST:     return "detail_section_list";
         case MOD_ACT_DEBUG_TOGGLE:    return "debug_toggle";
+        case MOD_ACT_SPEECH_ENGINE:   return "speech_engine";
+        case MOD_ACT_SPEECH_VOICE_NEXT: return "speech_voice_next";
+        case MOD_ACT_SPEECH_VOICE_PREV: return "speech_voice_prev";
+        case MOD_ACT_SPEECH_RATE_UP:  return "speech_rate_up";
+        case MOD_ACT_SPEECH_RATE_DOWN: return "speech_rate_down";
         default:                      return "";
     }
 }
@@ -179,6 +189,11 @@ static inline ModStrId ModActionNameId(ModAction act) {
         case MOD_ACT_DETAIL_4:        return MSTR_ACT_DETAIL_4;
         case MOD_ACT_DETAIL_LIST:     return MSTR_ACT_DETAIL_LIST;
         case MOD_ACT_DEBUG_TOGGLE:    return MSTR_ACT_DEBUG_TOGGLE;
+        case MOD_ACT_SPEECH_ENGINE:   return MSTR_ACT_SPEECH_ENGINE;
+        case MOD_ACT_SPEECH_VOICE_NEXT: return MSTR_ACT_SPEECH_VOICE_NEXT;
+        case MOD_ACT_SPEECH_VOICE_PREV: return MSTR_ACT_SPEECH_VOICE_PREV;
+        case MOD_ACT_SPEECH_RATE_UP:  return MSTR_ACT_SPEECH_RATE_UP;
+        case MOD_ACT_SPEECH_RATE_DOWN: return MSTR_ACT_SPEECH_RATE_DOWN;
         default:                      return MSTR_ACT_MENU;
     }
 }
@@ -205,6 +220,11 @@ static inline KeyBinding DefaultKeyBinding(ModAction act) {
         case MOD_ACT_DETAIL_4:        return { '4',          true,  false, false }; // Ctrl+4
         case MOD_ACT_DETAIL_LIST:     return { '0',          true,  false, false }; // Ctrl+0
         case MOD_ACT_DEBUG_TOGGLE:    return { VK_F12,       false, false, false };
+        case MOD_ACT_SPEECH_ENGINE:   return { VK_F3,        false, false, false };
+        case MOD_ACT_SPEECH_VOICE_NEXT: return { VK_F4,      false, false, false };
+        case MOD_ACT_SPEECH_VOICE_PREV: return { VK_F4,      false, true,  false }; // Shift+F4
+        case MOD_ACT_SPEECH_RATE_UP:  return { VK_F6,        false, false, false };
+        case MOD_ACT_SPEECH_RATE_DOWN: return { VK_F6,       false, true,  false }; // Shift+F6
         default:                      return {};
     }
 }
@@ -496,9 +516,33 @@ static inline int ParseBeaconModeToken(const std::string& val) {
     return BEACON_MODE_STEREO;
 }
 
+static inline const char* SpeechEngineToIniToken(int pref) {
+    if (pref == 1) return "voice";
+    if (pref == 2) return "reader";
+    return "auto";
+}
+
+static inline int ParseSpeechEngineToken(const std::string& val) {
+    std::string low = val;
+    for (char& c : low) c = (char)tolower((unsigned char)c);
+    if (low == "voice" || low == "engine" || low == "avspeech" || low == "sapi" || low == "1") return 1;
+    if (low == "reader" || low == "screenreader" || low == "voiceover" || low == "nvda" || low == "jaws" || low == "2") return 2;
+    return 0;
+}
+
+static inline int ClampSpeechRatePct(int pct) {
+    if (pct < 5) return 5;
+    if (pct > 100) return 100;
+    return pct;
+}
+
 struct ModConfig {
     int beaconVolume = 50;                 // 0..100 (0 = muted, 50 = original default volume, 100 = max)
     int beaconMode   = BEACON_MODE_STEREO; // BEACON_MODE_STEREO or BEACON_MODE_MONO_TURNS
+    int speechEngine = 0;                  // 0 = auto, 1 = AVSpeech/SAPI voice, 2 = screen reader (VoiceOver/...)
+    int speechRatePct = 50;                // 5..100 (50 = normal rate; Prism rate = percent / 100)
+    std::string speechVoiceName;           // empty = system default voice
+    std::string speechVoiceLang;           // language of speechVoiceName (e.g. "en-US")
     KeyBinding keys[MOD_ACT_COUNT];
 
     ModConfig() { ResetDefaults(); }
@@ -506,6 +550,10 @@ struct ModConfig {
     void ResetDefaults() {
         beaconVolume = 50;
         beaconMode   = BEACON_MODE_STEREO;
+        speechEngine = 0;
+        speechRatePct = 50;
+        speechVoiceName.clear();
+        speechVoiceLang.clear();
         for (int i = 0; i < MOD_ACT_COUNT; ++i) {
             keys[i] = DefaultKeyBinding((ModAction)i);
         }
@@ -572,6 +620,11 @@ static inline std::string SerializeModConfig(const ModConfig& cfg) {
     out += "[Audio]\n";
     out += "beacon_volume=" + std::to_string(ClampBeaconVolume(cfg.beaconVolume)) + "\n";
     out += "beacon_mode=" + std::string(BeaconModeToIniToken(cfg.beaconMode)) + "\n\n";
+    out += "[Speech]\n";
+    out += "engine=" + std::string(SpeechEngineToIniToken(cfg.speechEngine)) + "\n";
+    out += "rate=" + std::to_string(ClampSpeechRatePct(cfg.speechRatePct)) + "\n";
+    out += "voice=" + cfg.speechVoiceName + "\n";
+    out += "voice_lang=" + cfg.speechVoiceLang + "\n\n";
     out += "[Keybindings]\n";
     for (int i = 0; i < MOD_ACT_COUNT; ++i) {
         out += ModActionIniKey((ModAction)i);
@@ -614,6 +667,22 @@ static inline void ParseModConfig(const std::string& text, ModConfig& cfg) {
         }
         if (key == "beacon_mode") {
             cfg.beaconMode = ParseBeaconModeToken(val);
+            continue;
+        }
+        if (key == "engine") {
+            cfg.speechEngine = ParseSpeechEngineToken(val);
+            continue;
+        }
+        if (key == "rate") {
+            cfg.speechRatePct = ClampSpeechRatePct(atoi(val.c_str()));
+            continue;
+        }
+        if (key == "voice") {
+            cfg.speechVoiceName = val;
+            continue;
+        }
+        if (key == "voice_lang") {
+            cfg.speechVoiceLang = val;
             continue;
         }
         for (int i = 0; i < MOD_ACT_COUNT; ++i) {

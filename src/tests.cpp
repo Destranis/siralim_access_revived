@@ -4225,8 +4225,8 @@ TEST(mod_config_defaults_and_roundtrip_ini) {
     SetModLanguageByCode("en");
     ModConfig cfg;
     ASSERT(cfg.beaconVolume == 50);
-    // All 20 default bindings must be valid and mutually distinct
-    ASSERT_INT_EQ((int)MOD_ACT_COUNT, 20);
+    // All 25 default bindings must be valid and mutually distinct
+    ASSERT_INT_EQ((int)MOD_ACT_COUNT, 25);
     for (int i = 0; i < MOD_ACT_COUNT; ++i) {
         ASSERT(!cfg.keys[i].IsUnbound());
         for (int j = i + 1; j < MOD_ACT_COUNT; ++j) {
@@ -4243,6 +4243,10 @@ TEST(mod_config_defaults_and_roundtrip_ini) {
 
     // Modify volume & bindings, serialize, parse back, and verify exact roundtrip
     cfg.beaconVolume = 85;
+    cfg.speechEngine = 1;
+    cfg.speechRatePct = 70;
+    cfg.speechVoiceName = "Samantha";
+    cfg.speechVoiceLang = "en-US";
     cfg.keys[MOD_ACT_MENU]       = { VK_F9, false, false, false };
     cfg.keys[MOD_ACT_POI_NEXT]   = { VK_NUMPAD6, true, true, false };
     cfg.keys[MOD_ACT_POI_PREV]   = { 0xE2, false, false, true };
@@ -4252,6 +4256,13 @@ TEST(mod_config_defaults_and_roundtrip_ini) {
     ModConfig parsed;
     ParseModConfig(ini, parsed);
     ASSERT(parsed.beaconVolume == 85);
+    ASSERT_INT_EQ(parsed.speechEngine, 1);
+    ASSERT_INT_EQ(parsed.speechRatePct, 70);
+    ASSERT(parsed.speechVoiceName == "Samantha");
+    ASSERT(parsed.speechVoiceLang == "en-US");
+    ASSERT(parsed.keys[MOD_ACT_SPEECH_ENGINE].vk == VK_F3);
+    ASSERT(parsed.keys[MOD_ACT_SPEECH_VOICE_PREV].vk == VK_F4 && parsed.keys[MOD_ACT_SPEECH_VOICE_PREV].shift);
+    ASSERT(parsed.keys[MOD_ACT_SPEECH_RATE_DOWN].vk == VK_F6 && parsed.keys[MOD_ACT_SPEECH_RATE_DOWN].shift);
     ASSERT(parsed.keys[MOD_ACT_MENU]      == cfg.keys[MOD_ACT_MENU]);
     ASSERT(parsed.keys[MOD_ACT_POI_NEXT]  == cfg.keys[MOD_ACT_POI_NEXT]);
     ASSERT(parsed.keys[MOD_ACT_POI_PREV]  == cfg.keys[MOD_ACT_POI_PREV]);
