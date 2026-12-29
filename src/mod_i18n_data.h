@@ -619,7 +619,25 @@ enum ModStrId {
     MSTR_MODMENU_BEACON_MODE_MONO = 610,
     MSTR_POI_DIR_STEPS = 611,
     MSTR_POI_PATH_BLOCKED = 612,
-    MSTR_COUNT = 613
+    MSTR_MODMENU_SPEECH_ENGINE = 613,
+    MSTR_MODMENU_SPEECH_VOICE = 614,
+    MSTR_MODMENU_SPEECH_RATE = 615,
+    MSTR_SPEECH_ENGINE_IS = 616,
+    MSTR_SPEECH_VOICE_IS = 617,
+    MSTR_SPEECH_RATE_IS = 618,
+    MSTR_SPEECH_NO_VOICE = 619,
+    MSTR_SPEECH_NO_RATE = 620,
+    MSTR_SPEECH_VOICE_FAILED = 621,
+    MSTR_SPEECH_RATE_FAILED = 622,
+    MSTR_SPEECH_NO_READER = 623,
+    MSTR_SPEECH_NO_ENGINE = 624,
+    MSTR_ACT_SPEECH_ENGINE = 625,
+    MSTR_ACT_SPEECH_VOICE_NEXT = 626,
+    MSTR_ACT_SPEECH_VOICE_PREV = 627,
+    MSTR_ACT_SPEECH_RATE_UP = 628,
+    MSTR_ACT_SPEECH_RATE_DOWN = 629,
+    MSTR_SPEECH_UNAVAILABLE = 630,
+    MSTR_COUNT = 631
 };
 
 static const char* const kModStrings[MSTR_COUNT][MOD_LANG_COUNT] = {
@@ -1236,6 +1254,24 @@ static const char* const kModStrings[MSTR_COUNT][MOD_LANG_COUNT] = {
     /* MODMENU_BEACON_MODE_MONO */ { "Mono, turn tones", "Mono, tonalités de virage", "Mono, tonos de giro", "Mono, Abbiegetöne", "Mono, toni di svolta", "Mono, tons de curva", "Mono, bochttonen", "Mono, tony zakrętów", "Mono, dönüş tonları", "Моно, сигналы поворота", "Моно, сигнали повороту", "モノラル、曲がり角トーン", "모노, 회전 신호음", "單聲道，轉彎提示音", "单声道，转弯提示音" },
     /* POI_DIR_STEPS */ { "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}" },
     /* POI_PATH_BLOCKED */ { "Path blocked", "Chemin bloqué", "Camino bloqueado", "Weg blockiert", "Percorso bloccato", "Caminho bloqueado", "Pad geblokkeerd", "Droga zablokowana", "Yol engelli", "Путь заблокирован", "Шлях заблоковано", "道がふさがれています", "길이 막혔습니다", "道路受阻", "道路受阻" },
+    /* MODMENU_SPEECH_ENGINE */ { "Speech engine", "", "", "", "", "", "", "", "", "", "", "", "", "", "" },
+    /* MODMENU_SPEECH_VOICE */ { "Speech voice", "", "", "", "", "", "", "", "", "", "", "", "", "", "" },
+    /* MODMENU_SPEECH_RATE */ { "Speech rate", "", "", "", "", "", "", "", "", "", "", "", "", "", "" },
+    /* SPEECH_ENGINE_IS */ { "Speech engine: {0}", "", "", "", "", "", "", "", "", "", "", "", "", "", "" },
+    /* SPEECH_VOICE_IS */ { "Voice: {0}", "", "", "", "", "", "", "", "", "", "", "", "", "", "" },
+    /* SPEECH_RATE_IS */ { "Speech rate: {0}%", "", "", "", "", "", "", "", "", "", "", "", "", "", "" },
+    /* SPEECH_NO_VOICE */ { "This speech engine has no voice selection", "", "", "", "", "", "", "", "", "", "", "", "", "", "" },
+    /* SPEECH_NO_RATE */ { "This speech engine has no rate control", "", "", "", "", "", "", "", "", "", "", "", "", "", "" },
+    /* SPEECH_VOICE_FAILED */ { "Could not change the speech voice", "", "", "", "", "", "", "", "", "", "", "", "", "", "" },
+    /* SPEECH_RATE_FAILED */ { "Could not change the speech rate", "", "", "", "", "", "", "", "", "", "", "", "", "", "" },
+    /* SPEECH_NO_READER */ { "No screen reader is running", "", "", "", "", "", "", "", "", "", "", "", "", "", "" },
+    /* SPEECH_NO_ENGINE */ { "The speech engine is not available", "", "", "", "", "", "", "", "", "", "", "", "", "", "" },
+    /* ACT_SPEECH_ENGINE */ { "Switch speech engine", "", "", "", "", "", "", "", "", "", "", "", "", "", "" },
+    /* ACT_SPEECH_VOICE_NEXT */ { "Next speech voice", "", "", "", "", "", "", "", "", "", "", "", "", "", "" },
+    /* ACT_SPEECH_VOICE_PREV */ { "Previous speech voice", "", "", "", "", "", "", "", "", "", "", "", "", "", "" },
+    /* ACT_SPEECH_RATE_UP */ { "Faster speech", "", "", "", "", "", "", "", "", "", "", "", "", "", "" },
+    /* ACT_SPEECH_RATE_DOWN */ { "Slower speech", "", "", "", "", "", "", "", "", "", "", "", "", "", "" },
+    /* SPEECH_UNAVAILABLE */ { "Unavailable", "", "", "", "", "", "", "", "", "", "", "", "", "", "" },
 };
 
 struct ModNamedTranslation {

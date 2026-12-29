@@ -3,7 +3,11 @@
 // Pitch = distance (closer = higher), panning = direction (left/right)
 
 #pragma once
+#ifdef __APPLE__
+#include "mac/mac_bridge.h"
+#else
 #include <mmsystem.h>
+#endif
 #include <math.h>
 #include "mod_i18n.h"
 
@@ -61,8 +65,10 @@ struct BeaconSample {
 };
 
 static BeaconSample g_beaconBuf[BEACON_SAMPLES];
+#ifndef __APPLE__
 static HWAVEOUT g_hWaveOut = NULL;
 static WAVEHDR g_waveHdr = {};
+#endif
 static HANDLE g_beaconThread = NULL;
 
 // Convert user beacon volume percent (0..100) to 16-bit PCM amplitude.
@@ -122,6 +128,11 @@ static void GenerateBeepBuffer(double freq, double panLeft, double panRight, dou
     }
 }
 
+#ifdef __APPLE__
+static void PlayBeepBuffer() {
+    MacBeaconPlay((const short*)g_beaconBuf, BEACON_SAMPLES);
+}
+#else
 static void PlayBeepBuffer() {
     if (!g_hWaveOut) {
         WAVEFORMATEX wfx = {};
@@ -147,6 +158,7 @@ static void PlayBeepBuffer() {
     waveOutPrepareHeader(g_hWaveOut, &g_waveHdr, sizeof(g_waveHdr));
     waveOutWrite(g_hWaveOut, &g_waveHdr, sizeof(g_waveHdr));
 }
+#endif
 
 // ============================================================
 // Beacon background thread
@@ -211,6 +223,7 @@ static DWORD WINAPI BeaconThreadProc(LPVOID param) {
         }
     }
     // Cleanup
+#ifndef __APPLE__
     if (g_hWaveOut) {
         waveOutReset(g_hWaveOut);
         if (g_waveHdr.dwFlags & WHDR_PREPARED) {
@@ -219,6 +232,7 @@ static DWORD WINAPI BeaconThreadProc(LPVOID param) {
         waveOutClose(g_hWaveOut);
         g_hWaveOut = NULL;
     }
+#endif
     LogMsg("Beacon thread stopped");
     return 0;
 }

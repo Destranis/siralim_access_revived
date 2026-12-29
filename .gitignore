@@ -2,11 +2,16 @@
 *.exe
 *.dll
 !redist/*.dll
+!redist/*.dylib
 *.obj
 *.o
 *.exp
 *.lib
+# Host test binaries built by src/build.sh
+src/graph_tests
+src/nav_tests
 stage/
+build-mac/
 out/
 
 # Disassembler output (contains decompiled game code; generate locally)

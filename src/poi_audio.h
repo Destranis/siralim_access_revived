@@ -11,7 +11,11 @@
 // Sounds repeat on a timer so they pulse gently as you walk.
 
 #pragma once
+#ifdef __APPLE__
+#include "mac/mac_bridge.h"
+#else
 #include <mmsystem.h>
+#endif
 #include <math.h>
 
 #ifndef M_PI
@@ -42,8 +46,10 @@ struct POIAudioSample {
 
 // Each category gets its own waveOut device so sounds can overlap
 struct POICatAudio {
+#ifndef __APPLE__
     HWAVEOUT waveOut;
     WAVEHDR hdr;
+#endif
     POIAudioSample buf[POI_AUDIO_MAX_SAMPLES];
     int sampleCount;          // actual samples in buf for this sound
     bool playing;
@@ -225,6 +231,10 @@ static void PlayPOICategorySound(int cat) {
     // Generate the sound
     g_genFuncs[cat](ca.buf, &ca.sampleCount, volume, panL, panR);
 
+#ifdef __APPLE__
+    MacBeaconPlay((const short*)ca.buf, ca.sampleCount);
+    ca.playing = true;
+#else
     // Open waveOut device if needed
     if (!ca.waveOut) {
         WAVEFORMATEX wfx = {};
@@ -248,6 +258,7 @@ static void PlayPOICategorySound(int cat) {
     ca.hdr.dwBufferLength = ca.sampleCount * sizeof(POIAudioSample);
     waveOutPrepareHeader(ca.waveOut, &ca.hdr, sizeof(ca.hdr));
     waveOutWrite(ca.waveOut, &ca.hdr, sizeof(ca.hdr));
+#endif
     ca.playing = true;
     ca.lastPlayTick = GetTickCount();
 }
@@ -308,6 +319,7 @@ static void UpdatePOIAudio(double playerX, double playerY) {
 static void StopAllPOIAudio() {
     for (int c = 0; c < POI_AUDIO_CATEGORIES; c++) {
         POICatAudio& ca = g_poiAudio[c];
+#ifndef __APPLE__
         if (ca.waveOut) {
             waveOutReset(ca.waveOut);
             if (ca.hdr.dwFlags & WHDR_PREPARED) {
@@ -316,6 +328,7 @@ static void StopAllPOIAudio() {
             waveOutClose(ca.waveOut);
             ca.waveOut = NULL;
         }
+#endif
         ca.playing = false;
         ca.hasNearby = false;
         ca.lastPlayTick = 0;
