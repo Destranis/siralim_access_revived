@@ -341,11 +341,20 @@ static std::vector<PathTile> FindPathAStar(
 }
 
 // Given a non-empty 4-cardinal A* path (path[0] = player tile .. path.back() = destination tile),
-// advance along the initial straight cardinal leg until the first 90-degree turn (or destination).
-// Steering the beacon and spoken directions to path[w] always produces a pure N/S/E/W corridor.
-template <typename WalkableFn>
-static int ExtractNextWaypointIndex(const std::vector<PathTile>& path, WalkableFn&& /*isWalkable*/) {
-    if (path.size() <= 1) return 0;
+// extract the straight cardinal leg starting at path[0]:
+//  - outWaypointIdx : index of the last tile on this straight leg (equals outLegSteps)
+//  - outLegSteps    : number of tile steps along this straight leg before turning or arriving
+//  - outHasNextTurn : true iff the path continues past the waypoint into a 90-degree turn
+static inline void ExtractLegInfo(const std::vector<PathTile>& path,
+                                  int& outWaypointIdx,
+                                  int& outLegSteps,
+                                  bool& outHasNextTurn) {
+    if (path.size() <= 1) {
+        outWaypointIdx = 0;
+        outLegSteps = 0;
+        outHasNextTurn = false;
+        return;
+    }
     int stepX = path[1].x - path[0].x;
     int stepY = path[1].y - path[0].y;
     int best = 1;
@@ -355,7 +364,33 @@ static int ExtractNextWaypointIndex(const std::vector<PathTile>& path, WalkableF
         if (dx != stepX || dy != stepY) break;
         best = i;
     }
-    return best;
+    outWaypointIdx = best;
+    outLegSteps = best;
+    outHasNextTurn = (best < (int)path.size() - 1);
+}
+
+// Given a non-empty 4-cardinal A* path (path[0] = player tile .. path.back() = destination tile),
+// advance along the initial straight cardinal leg until the first 90-degree turn (or destination).
+// Steering the beacon and spoken directions to path[w] always produces a pure N/S/E/W corridor.
+template <typename WalkableFn>
+static int ExtractNextWaypointIndex(const std::vector<PathTile>& path, WalkableFn&& /*isWalkable*/) {
+    int wpIdx = 0, legSteps = 0;
+    bool hasNextTurn = false;
+    ExtractLegInfo(path, wpIdx, legSteps, hasNextTurn);
+    return wpIdx;
+}
+
+// Ascending tone frequencies (Hz) for Mono / Turn Tones beacon mode.
+// Plays strictly before turns (hasNextTurn == true) at 3, 2, and 1 steps remaining.
+// Returns 0.0 when no tone should play (straightaways > 3 steps or final leg to destination).
+static inline double TurnWarningToneFreq(int stepsToTurn, bool hasNextTurn) {
+    if (!hasNextTurn) return 0.0;
+    switch (stepsToTurn) {
+        case 3: return 440.0;   // A4 — 3 steps before turn
+        case 2: return 587.33;  // D5 — 2 steps before turn
+        case 1: return 783.99;  // G5 — 1 step before turn
+        default: return 0.0;
+    }
 }
 
 // Convert a 4-cardinal compass direction name ("north", "south", "east", "west") into tile delta (dx, dy).

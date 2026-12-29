@@ -16,10 +16,9 @@ Press F1 in-game to hear all mod keys, or F2 to open Mod Settings. The README in
 
 ## What's new
 
-- **Quest targets in the point of interest scanner** (thanks to mojsior): `Ctrl+]` and `Ctrl+[` now
-  include a **Quest targets** category, right after All. The game shows no quest markers, so this
-  lists what your unfinished quests still need in the current realm: objects to collect or use,
-  enemies to defeat, portals and altars, and in the castle the people or stations a story quest points to.
-  - Enemies and a few plants and shells only show up while a quest needs them.
-  - When targets belong to more than one quest, each one is read with its quest name.
-  - The beacon follows targets that move, and stops when the target is gone (collected, defeated, or the quest is done).
+- **Mono / Turn-Tones beacon mode and direction-first step prompts** (thanks to ATGillespie25, issue #4):
+  - Open **Mod Settings (`F2`)** and switch **Beacon mode** from **Stereo** (default) to **Mono, turn tones** (saved to `siralim_access_config.ini`).
+  - Continuous stereo pulsing turns off while keeping arrival announcements active.
+  - Spoken turn and route prompts switch from `"Go south"` to direction-first with the exact number of steps along the current straight leg (for example, `"south 4"`).
+  - Three centered ascending tones play at 3, 2, and 1 steps strictly before each turn to give a clear heads-up before corners.
+  - Stereo mode remains the default and behaves identically to previous releases.

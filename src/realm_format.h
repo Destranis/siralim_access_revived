@@ -2713,3 +2713,23 @@ static inline std::string FormatDetailSectionListSpoken(const DetailSections& ds
     out += ".";
     return out;
 }
+
+// ============================================================
+// Navigation Turn / Route Prompt Formatting (Stereo vs Mono)
+// ============================================================
+
+// Format a spoken navigation direction prompt:
+//  - Stereo mode (monoMode == false): "Go <dir>" (MSTR_POI_GO_DIR)
+//  - Mono / Turn Tones mode (monoMode == true): direction-first with straight-leg step count
+//    "<dir> <steps>" (MSTR_POI_DIR_STEPS, e.g. "south 4"), falling back to "<dir>" if legSteps <= 0.
+static inline std::string FormatGuideDirectionSpoken(const char* dir, int legSteps, bool monoMode) {
+    if (!dir || !dir[0] || strcmp(dir, "here") == 0) return "";
+    const char* locDir = TrDir(dir);
+    if (!monoMode) {
+        return TrFmt(MSTR_POI_GO_DIR, locDir);
+    }
+    if (legSteps > 0) {
+        return TrFmt(MSTR_POI_DIR_STEPS, locDir, std::to_string(legSteps));
+    }
+    return std::string(locDir);
+}

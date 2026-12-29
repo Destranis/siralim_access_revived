@@ -16940,12 +16940,15 @@ static void LoadModConfig() {
     const char* path = GetModConfigPath();
     bool loaded = LoadModConfigFile(path, g_modConfig);
     SetBeaconVolume(g_modConfig.beaconVolume);
-    LogMsg("Mod config %s (%s): beaconVolume=%d%%",
-           loaded ? "loaded" : "initialized to defaults", path, g_modConfig.beaconVolume);
+    SetBeaconMode(g_modConfig.beaconMode);
+    LogMsg("Mod config %s (%s): beaconVolume=%d%% beaconMode=%s",
+           loaded ? "loaded" : "initialized to defaults", path, g_modConfig.beaconVolume,
+           BeaconModeToIniToken(g_modConfig.beaconMode));
 }
 
 static void SaveModConfig() {
     SetBeaconVolume(g_modConfig.beaconVolume);
+    SetBeaconMode(g_modConfig.beaconMode);
     const char* path = GetModConfigPath();
     if (!SaveModConfigFile(path, g_modConfig)) {
         LogMsg("WARNING: Failed to save mod config to %s", path);
@@ -16972,11 +16975,12 @@ static std::vector<ModMenuKeyEvent> g_modMenuKeyQueue;
 static std::vector<ModMenuKeyEvent> g_hotkeyQueue;
 
 // Menu cursor & modal sub-states (main thread only)
-static const int MODMENU_ITEM_BEACON_VOL = 0;
-static const int MODMENU_ITEM_FIRST_KEY  = 1;
-static const int MODMENU_ITEM_RESET_ALL  = MODMENU_ITEM_FIRST_KEY + MOD_ACT_COUNT;
-static const int MODMENU_ITEM_CLOSE      = MODMENU_ITEM_RESET_ALL + 1;
-static const int MODMENU_ITEM_COUNT      = MODMENU_ITEM_CLOSE + 1;
+static const int MODMENU_ITEM_BEACON_VOL  = 0;
+static const int MODMENU_ITEM_BEACON_MODE = 1;
+static const int MODMENU_ITEM_FIRST_KEY   = 2;
+static const int MODMENU_ITEM_RESET_ALL   = MODMENU_ITEM_FIRST_KEY + MOD_ACT_COUNT;
+static const int MODMENU_ITEM_CLOSE       = MODMENU_ITEM_RESET_ALL + 1;
+static const int MODMENU_ITEM_COUNT       = MODMENU_ITEM_CLOSE + 1;
 
 static int       g_modMenuIndex         = 0;
 static bool      g_modMenuCapturing     = false;
@@ -17143,6 +17147,9 @@ static std::string ModMenuItemLabel(int idx) {
     if (idx == MODMENU_ITEM_BEACON_VOL) {
         return std::string(Tr(MSTR_MODMENU_BEACON_VOL)) + ", " + FormatBeaconVolumeValue(g_modConfig.beaconVolume);
     }
+    if (idx == MODMENU_ITEM_BEACON_MODE) {
+        return std::string(Tr(MSTR_MODMENU_BEACON_MODE)) + ", " + FormatBeaconModeValue(g_modConfig.beaconMode);
+    }
     if (idx >= MODMENU_ITEM_FIRST_KEY && idx < MODMENU_ITEM_FIRST_KEY + MOD_ACT_COUNT) {
         ModAction act = (ModAction)(idx - MODMENU_ITEM_FIRST_KEY);
         return std::string(Tr(ModActionNameId(act))) + ", " + FormatKeyBindingSpoken(g_modConfig.keys[act]);
@@ -17188,8 +17195,18 @@ static void AdjustModMenuBeaconVolume(int newVol) {
     newVol = ClampBeaconVolume(newVol);
     g_modConfig.beaconVolume = newVol;
     SaveModConfig();
-    if (newVol > 0) RequestBeaconPreviewBeep(newVol);
+    if (newVol > 0) RequestBeaconPreviewBeep(newVol, g_modConfig.beaconMode == BEACON_MODE_MONO_TURNS);
     SpeakText(FormatBeaconVolumeValue(newVol).c_str(), true);
+}
+
+static void SetModMenuBeaconMode(int newMode) {
+    newMode = ClampBeaconMode(newMode);
+    g_modConfig.beaconMode = newMode;
+    SaveModConfig();
+    if (g_modConfig.beaconVolume > 0) {
+        RequestBeaconPreviewBeep(g_modConfig.beaconVolume, newMode == BEACON_MODE_MONO_TURNS);
+    }
+    SpeakText(FormatBeaconModeValue(newMode).c_str(), true);
 }
 
 static void ProcessModMenuKeyEvent(const ModMenuKeyEvent& ev, CInstance* self, CInstance* other) {
@@ -17316,12 +17333,32 @@ static void ProcessModMenuKeyEvent(const ModMenuKeyEvent& ev, CInstance* self, C
             return;
         }
         if (!ev.isRepeat && (ev.vk == VK_RETURN || ev.vk == VK_SPACE) && !ev.ctrl && !ev.alt) {
-            if (g_modConfig.beaconVolume > 0) RequestBeaconPreviewBeep(g_modConfig.beaconVolume);
+            if (g_modConfig.beaconVolume > 0) {
+                RequestBeaconPreviewBeep(g_modConfig.beaconVolume, g_modConfig.beaconMode == BEACON_MODE_MONO_TURNS);
+            }
             SpeakText(ModMenuItemLabel(MODMENU_ITEM_BEACON_VOL).c_str(), true);
             return;
         }
         if (!ev.isRepeat && ev.vk == VK_DELETE && !ev.ctrl && !ev.alt) {
             AdjustModMenuBeaconVolume(50);
+            return;
+        }
+        return;
+    }
+
+    // 4b. Beacon mode toggle (item 1: Stereo vs Mono, turn tones)
+    if (g_modMenuIndex == MODMENU_ITEM_BEACON_MODE) {
+        if (ev.isRepeat) return;
+        if ((ev.vk == VK_LEFT || ev.vk == VK_RIGHT || ev.vk == VK_RETURN || ev.vk == VK_SPACE) &&
+            !ev.ctrl && !ev.alt) {
+            int nextMode = (g_modConfig.beaconMode == BEACON_MODE_STEREO)
+                ? BEACON_MODE_MONO_TURNS
+                : BEACON_MODE_STEREO;
+            SetModMenuBeaconMode(nextMode);
+            return;
+        }
+        if (ev.vk == VK_DELETE && !ev.ctrl && !ev.alt) {
+            SetModMenuBeaconMode(BEACON_MODE_STEREO);
             return;
         }
         return;

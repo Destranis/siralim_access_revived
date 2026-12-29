@@ -466,20 +466,46 @@ static inline std::string FormatKeyBindingSpoken(const KeyBinding& b) {
 // Mod Configuration State & INI Persistence
 // ============================================================
 
+enum BeaconMode {
+    BEACON_MODE_STEREO = 0,      // Continuous 2D stereo beacon + "Go <dir>" prompts
+    BEACON_MODE_MONO_TURNS = 1,  // Quiet straightaways, ascending tones before turns + "<dir> <steps>"
+    BEACON_MODE_COUNT
+};
+
 static inline int ClampBeaconVolume(int pct) {
     if (pct < 0) return 0;
     if (pct > 100) return 100;
     return pct;
 }
 
+static inline int ClampBeaconMode(int mode) {
+    if (mode == BEACON_MODE_MONO_TURNS) return BEACON_MODE_MONO_TURNS;
+    return BEACON_MODE_STEREO;
+}
+
+static inline const char* BeaconModeToIniToken(int mode) {
+    return (ClampBeaconMode(mode) == BEACON_MODE_MONO_TURNS) ? "mono" : "stereo";
+}
+
+static inline int ParseBeaconModeToken(const std::string& val) {
+    std::string low = val;
+    for (char& c : low) c = (char)tolower((unsigned char)c);
+    if (low == "mono" || low == "turn_tones" || low == "turns" || low == "1") {
+        return BEACON_MODE_MONO_TURNS;
+    }
+    return BEACON_MODE_STEREO;
+}
+
 struct ModConfig {
-    int beaconVolume = 50; // 0..100 (0 = muted, 50 = original default volume, 100 = max)
+    int beaconVolume = 50;                 // 0..100 (0 = muted, 50 = original default volume, 100 = max)
+    int beaconMode   = BEACON_MODE_STEREO; // BEACON_MODE_STEREO or BEACON_MODE_MONO_TURNS
     KeyBinding keys[MOD_ACT_COUNT];
 
     ModConfig() { ResetDefaults(); }
 
     void ResetDefaults() {
         beaconVolume = 50;
+        beaconMode   = BEACON_MODE_STEREO;
         for (int i = 0; i < MOD_ACT_COUNT; ++i) {
             keys[i] = DefaultKeyBinding((ModAction)i);
         }
@@ -544,7 +570,8 @@ static inline std::string SerializeModConfig(const ModConfig& cfg) {
     std::string out;
     out += "; Siralim Ultimate Accessibility Mod settings\n";
     out += "[Audio]\n";
-    out += "beacon_volume=" + std::to_string(ClampBeaconVolume(cfg.beaconVolume)) + "\n\n";
+    out += "beacon_volume=" + std::to_string(ClampBeaconVolume(cfg.beaconVolume)) + "\n";
+    out += "beacon_mode=" + std::string(BeaconModeToIniToken(cfg.beaconMode)) + "\n\n";
     out += "[Keybindings]\n";
     for (int i = 0; i < MOD_ACT_COUNT; ++i) {
         out += ModActionIniKey((ModAction)i);
@@ -583,6 +610,10 @@ static inline void ParseModConfig(const std::string& text, ModConfig& cfg) {
 
         if (key == "beacon_volume") {
             cfg.beaconVolume = ClampBeaconVolume(atoi(val.c_str()));
+            continue;
+        }
+        if (key == "beacon_mode") {
+            cfg.beaconMode = ParseBeaconModeToken(val);
             continue;
         }
         for (int i = 0; i < MOD_ACT_COUNT; ++i) {
@@ -631,6 +662,13 @@ static inline std::string FormatBeaconVolumeValue(int pct) {
     pct = ClampBeaconVolume(pct);
     if (pct <= 0) return std::string(Tr(MSTR_MODMENU_MUTED));
     return std::to_string(pct) + "%";
+}
+
+static inline std::string FormatBeaconModeValue(int mode) {
+    if (ClampBeaconMode(mode) == BEACON_MODE_MONO_TURNS) {
+        return std::string(Tr(MSTR_MODMENU_BEACON_MODE_MONO));
+    }
+    return std::string(Tr(MSTR_MODMENU_BEACON_MODE_STEREO));
 }
 
 // Build live F1 help text reflecting the user's currently bound keys (in the active language).

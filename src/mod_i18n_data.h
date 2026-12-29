@@ -614,7 +614,11 @@ enum ModStrId {
     MSTR_DSEC_NOT_AVAIL = 605,
     MSTR_DSEC_NONE_ON_SCREEN = 606,
     MSTR_CAT_QUEST_TARGETS = 607,
-    MSTR_COUNT = 608
+    MSTR_MODMENU_BEACON_MODE = 608,
+    MSTR_MODMENU_BEACON_MODE_STEREO = 609,
+    MSTR_MODMENU_BEACON_MODE_MONO = 610,
+    MSTR_POI_DIR_STEPS = 611,
+    MSTR_COUNT = 612
 };
 
 static const char* const kModStrings[MSTR_COUNT][MOD_LANG_COUNT] = {
@@ -1226,6 +1230,10 @@ static const char* const kModStrings[MSTR_COUNT][MOD_LANG_COUNT] = {
     /* DSEC_NOT_AVAIL */ { "Not available here.", "Non disponible ici.", "No disponible aquí.", "Hier nicht verfügbar.", "Non disponibile qui.", "Não disponível aqui.", "Hier niet beschikbaar.", "Niedostępne tutaj.", "Burada mevcut değil.", "Здесь недоступно.", "Тут недоступно.", "ここでは利用できません。", "여기에서는 사용할 수 없습니다.", "此處無此資訊。", "此处无此信息。" },
     /* DSEC_NONE_ON_SCREEN */ { "No detail sections on this screen.", "Aucune section de détail sur cet écran.", "No hay secciones de detalle en esta pantalla.", "Keine Detailbereiche auf diesem Bildschirm.", "Nessuna sezione dettagli su questa schermata.", "Nenhuma seção de detalhes nesta tela.", "Geen detailsecties op dit scherm.", "Brak sekcji szczegółów na tym ekranie.", "Bu ekranda ayrıntı bölümü yok.", "На этом экране нет разделов деталей.", "На цьому екрані немає розділів деталей.", "この画面には詳細セクションがありません。", "이 화면에는 상세 항목이 없습니다.", "此畫面沒有詳細區塊。", "此画面没有详细区块。" },
     /* CAT_QUEST_TARGETS */ { "Quest targets", "Objectifs de quête", "Objetivos de misión", "Questziele", "Obiettivi missione", "Objetivos de missão", "Opdrachtdoelen", "Cele zadań", "Görev hedefleri", "Цели заданий", "Цілі завдань", "クエスト目標", "퀘스트 목표", "任務目標", "任务目标" },
+    /* MODMENU_BEACON_MODE */ { "Beacon mode", "Mode de balise", "Modo de baliza", "Signalton-Modus", "Modalità segnale", "Modo do sinalizador", "Bakenmodus", "Tryb sygnału nawigacji", "Yön sinyali modu", "Режим маяка", "Режим маяка", "ビーコンモード", "비콘 모드", "導航信標模式", "导航信标模式" },
+    /* MODMENU_BEACON_MODE_STEREO */ { "Stereo", "Stéréo", "Estéreo", "Stereo", "Stereo", "Estéreo", "Stereo", "Stereo", "Stereo", "Стерео", "Стерео", "ステレオ", "스테레오", "立體聲", "立体声" },
+    /* MODMENU_BEACON_MODE_MONO */ { "Mono, turn tones", "Mono, tonalités de virage", "Mono, tonos de giro", "Mono, Abbiegetöne", "Mono, toni di svolta", "Mono, tons de curva", "Mono, bochttonen", "Mono, tony zakrętów", "Mono, dönüş tonları", "Моно, сигналы поворота", "Моно, сигнали повороту", "モノラル、曲がり角トーン", "모노, 회전 신호음", "單聲道，轉彎提示音", "单声道，转弯提示音" },
+    /* POI_DIR_STEPS */ { "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}", "{1} {2}" },
 };
 
 struct ModNamedTranslation {

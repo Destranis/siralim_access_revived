@@ -530,7 +530,9 @@ static bool ComputeNavWaypoint(CInstance* self, CInstance* other,
                                const char* prevDir = NULL,
                                bool* outPrevDirBlocked = NULL,
                                double boxMinX = 1.0, double boxMinY = 1.0,
-                               double boxMaxX = -1.0, double boxMaxY = -1.0) {
+                               double boxMaxX = -1.0, double boxMaxY = -1.0,
+                               int* outLegSteps = NULL,
+                               bool* outHasNextTurn = NULL) {
     double bMinX = (boxMinX <= boxMaxX) ? boxMinX : targetX;
     double bMinY = (boxMinY <= boxMaxY) ? boxMinY : targetY;
     double bMaxX = (boxMinX <= boxMaxX) ? boxMaxX : targetX;
@@ -542,6 +544,8 @@ static bool ComputeNavWaypoint(CInstance* self, CInstance* other,
     outSteerY = nearY;
     outDir = ComputeDirection(g_playerX, g_playerY, nearX, nearY);
     if (outPrevDirBlocked) *outPrevDirBlocked = false;
+    if (outLegSteps) *outLegSteps = 0;
+    if (outHasNextTurn) *outHasNextTurn = false;
 
     if (!g_playerPosValid)
         return false;
@@ -593,7 +597,12 @@ static bool ComputeNavWaypoint(CInstance* self, CInstance* other,
         return true;
     }
 
-    int wpIdx = ExtractNextWaypointIndex(path, walkFn);
+    int wpIdx = 0;
+    int legSteps = 0;
+    bool hasNextTurn = false;
+    ExtractLegInfo(path, wpIdx, legSteps, hasNextTurn);
+    if (outLegSteps) *outLegSteps = legSteps;
+    if (outHasNextTurn) *outHasNextTurn = hasNextTurn;
     PathTile wp = path[wpIdx];
 
     if (wpIdx == (int)path.size() - 1 &&
@@ -1300,7 +1309,9 @@ static void BuildNavList() {
 static const char* StartGuide(CInstance* self, CInstance* other, double targetX, double targetY,
                               const char* name,
                               double boxMinX = 1.0, double boxMinY = 1.0,
-                              double boxMaxX = -1.0, double boxMaxY = -1.0) {
+                              double boxMaxX = -1.0, double boxMaxY = -1.0,
+                              int* outLegSteps = NULL,
+                              bool* outHasNextTurn = NULL) {
     SetBeaconTarget(targetX, targetY, name);  // audio beacon on
     double bMinX = (boxMinX <= boxMaxX) ? boxMinX : targetX;
     double bMinY = (boxMinY <= boxMaxY) ? boxMinY : targetY;
@@ -1308,21 +1319,29 @@ static const char* StartGuide(CInstance* self, CInstance* other, double targetX,
     double bMaxY = (boxMinY <= boxMaxY) ? boxMaxY : targetY;
     SetBeaconFootprint(bMinX, bMinY, bMaxX, bMaxY);
     g_guideActive = true;
+    if (outLegSteps) *outLegSteps = 0;
+    if (outHasNextTurn) *outHasNextTurn = false;
     if (g_playerPosValid) {
         double steerX = targetX, steerY = targetY;
         double nearX = targetX, nearY = targetY;
         NavClampToBox(g_playerX, g_playerY, bMinX, bMinY, bMaxX, bMaxY, nearX, nearY);
         const char* initDir = ComputeDirection(g_playerX, g_playerY, nearX, nearY);
         const char* d0 = initDir;
+        int legSteps = 0;
+        bool hasNextTurn = false;
         bool usedPath = ComputeNavWaypoint(self, other, targetX, targetY, steerX, steerY, d0,
-                                           initDir, NULL, bMinX, bMinY, bMaxX, bMaxY);
+                                           initDir, NULL, bMinX, bMinY, bMaxX, bMaxY,
+                                           &legSteps, &hasNextTurn);
+        if (outLegSteps) *outLegSteps = legSteps;
+        if (outHasNextTurn) *outHasNextTurn = hasNextTurn;
         SetBeaconSteerPoint(steerX, steerY);
         strncpy(g_guideLastDir, d0, sizeof(g_guideLastDir) - 1);
         g_guideLastDir[sizeof(g_guideLastDir) - 1] = '\0';
         g_guideLastTileX = WorldToTileCoord(g_playerX);
         g_guideLastTileY = WorldToTileCoord(g_playerY);
-        DebugLog("Guide start -> %s target=(%.0f,%.0f) box=(%.0f,%.0f)-(%.0f,%.0f) steer=(%.0f,%.0f) dir=%s astar=%d",
-            name ? name : "", targetX, targetY, bMinX, bMinY, bMaxX, bMaxY, steerX, steerY, d0, usedPath ? 1 : 0);
+        DebugLog("Guide start -> %s target=(%.0f,%.0f) box=(%.0f,%.0f)-(%.0f,%.0f) steer=(%.0f,%.0f) dir=%s steps=%d nextTurn=%d astar=%d",
+            name ? name : "", targetX, targetY, bMinX, bMinY, bMaxX, bMaxY, steerX, steerY, d0,
+            legSteps, hasNextTurn ? 1 : 0, usedPath ? 1 : 0);
         return g_guideLastDir;
     } else {
         g_guideLastDir[0] = '\0';
@@ -1370,10 +1389,14 @@ static void UpdateGuide(CInstance* self, CInstance* other) {
     double bMinY = g_beaconStandPoint ? g_beaconTargetY : g_beaconMinY;
     double bMaxX = g_beaconStandPoint ? g_beaconTargetX : g_beaconMaxX;
     double bMaxY = g_beaconStandPoint ? g_beaconTargetY : g_beaconMaxY;
+    int legSteps = 0;
+    bool hasNextTurn = false;
     ComputeNavWaypoint(self, other, g_beaconTargetX, g_beaconTargetY, steerX, steerY, dir,
-                       g_guideLastDir, &prevHeadingBlocked, bMinX, bMinY, bMaxX, bMaxY);
+                       g_guideLastDir, &prevHeadingBlocked, bMinX, bMinY, bMaxX, bMaxY,
+                       &legSteps, &hasNextTurn);
     SetBeaconSteerPoint(steerX, steerY);
 
+    bool monoMode = (GetBeaconMode() == BEACON_MODE_MONO_TURNS);
     if (dir && dir[0] && strcmp(dir, "here") != 0 && strcmp(dir, g_guideLastDir) != 0) {
         // Suppress open-space diagonal boundary flip-flops (e.g. west <-> northwest every tile):
         // 45-degree adjacent shifts (stepDist == 1) must persist for 2 consecutive tiles AND respect
@@ -1389,14 +1412,21 @@ static void UpdateGuide(CInstance* self, CInstance* other) {
         }
         g_guidePendingDir[0] = '\0';
         g_guideLastSpeakFrame = g_frameCount;
-        std::string gMsg = TrFmt(MSTR_POI_GO_DIR, TrDir(dir));
+        std::string gMsg = FormatGuideDirectionSpoken(dir, legSteps, monoMode);
         SpeakText(gMsg.c_str(), false);  // non-interrupting
         strncpy(g_guideLastDir, dir, sizeof(g_guideLastDir) - 1);
         g_guideLastDir[sizeof(g_guideLastDir) - 1] = '\0';
-        DebugLog("Guide turn -> %s steer=(%.0f,%.0f) player=(%.0f,%.0f)",
-            dir, steerX, steerY, g_playerX, g_playerY);
+        DebugLog("Guide turn -> %s (steps=%d nextTurn=%d mono=%d) steer=(%.0f,%.0f) player=(%.0f,%.0f)",
+            dir, legSteps, hasNextTurn ? 1 : 0, monoMode ? 1 : 0, steerX, steerY, g_playerX, g_playerY);
     } else if (dir && strcmp(dir, g_guideLastDir) == 0) {
         g_guidePendingDir[0] = '\0';
+        if (monoMode) {
+            double toneFreq = TurnWarningToneFreq(legSteps, hasNextTurn);
+            if (toneFreq > 0.0) {
+                RequestBeaconTurnTone(toneFreq);
+                DebugLog("Guide turn-tone -> %.1fHz (steps=%d before turn)", toneFreq, legSteps);
+            }
+        }
     }
 }
 
@@ -1442,7 +1472,8 @@ static void LearnInteractPointNear(const char* npcName, double px, double py, in
 }
 
 // Aim the guide at a specific POI (shared by [ ] browsing and "nearest exit").
-static const char* TargetPOI(CInstance* self, CInstance* other, int poiIdx) {
+static const char* TargetPOI(CInstance* self, CInstance* other, int poiIdx,
+                             int* outLegSteps = NULL, bool* outHasNextTurn = NULL) {
     if (poiIdx < 0 || poiIdx >= g_poiCount) return "";
     g_activePOI = poiIdx;
     POIEntry& poi = g_pois[poiIdx];
@@ -1460,7 +1491,8 @@ static const char* TargetPOI(CInstance* self, CInstance* other, int poiIdx) {
     double bMinY = stand ? targetY : poi.minY;
     double bMaxX = stand ? targetX : poi.maxX;
     double bMaxY = stand ? targetY : poi.maxY;
-    const char* d = StartGuide(self, other, targetX, targetY, poi.name, bMinX, bMinY, bMaxX, bMaxY);
+    const char* d = StartGuide(self, other, targetX, targetY, poi.name, bMinX, bMinY, bMaxX, bMaxY,
+                               outLegSteps, outHasNextTurn);
     if (stand) {
         g_beaconStandPoint = true;
         g_beaconStandFace  = face;
@@ -1556,11 +1588,20 @@ static void CyclePOI(CInstance* self, CInstance* other, int direction) {
     }
     const char* dir = ComputeDirection(g_playerX, g_playerY, tx, ty);
     int distTiles = ComputeDistanceTiles(g_playerX, g_playerY, tx, ty);
-    const char* pathDir = TargetPOI(self, other, poiIdx);
+    int legSteps = 0;
+    bool hasNextTurn = false;
+    const char* pathDir = TargetPOI(self, other, poiIdx, &legSteps, &hasNextTurn);
 
+    bool monoMode = (GetBeaconMode() == BEACON_MODE_MONO_TURNS);
     std::string routeHint;
-    if (pathDir && pathDir[0] && strcmp(pathDir, "here") != 0 && strcmp(pathDir, dir) != 0) {
-        routeHint = ". " + TrFmt(MSTR_POI_GO_DIR, TrDir(pathDir));
+    if (pathDir && pathDir[0] && strcmp(pathDir, "here") != 0) {
+        if (monoMode) {
+            if (legSteps > 0 || strcmp(pathDir, dir) != 0) {
+                routeHint = ". " + FormatGuideDirectionSpoken(pathDir, legSteps, true);
+            }
+        } else if (strcmp(pathDir, dir) != 0) {
+            routeHint = ". " + FormatGuideDirectionSpoken(pathDir, legSteps, false);
+        }
     }
 
     const char* tileWord = TrPlural(distTiles, MSTR_POI_TILE_ONE, MSTR_POI_TILE_MANY);
@@ -1669,15 +1710,20 @@ static void AnnouncePOIInfo(CInstance* self, CInstance* other) {
         double bMaxX = (g_beaconActive && !g_beaconStandPoint) ? g_beaconMaxX : refX;
         double bMaxY = (g_beaconActive && !g_beaconStandPoint) ? g_beaconMaxY : refY;
         const char* prefDir = (g_guideActive && g_guideLastDir[0]) ? g_guideLastDir : dir;
+        int legSteps = 0;
+        bool hasNextTurn = false;
         ComputeNavWaypoint(self, other, g_beaconActive ? g_beaconTargetX : refX,
                            g_beaconActive ? g_beaconTargetY : refY, sx, sy, pdir,
-                           prefDir, NULL, bMinX, bMinY, bMaxX, bMaxY);
+                           prefDir, NULL, bMinX, bMinY, bMaxX, bMaxY, &legSteps, &hasNextTurn);
         if (g_beaconActive) SetBeaconSteerPoint(sx, sy);
         const char* tileWord = TrPlural(distTiles, MSTR_POI_TILE_ONE, MSTR_POI_TILE_MANY);
-        if (pdir && pdir[0] && strcmp(pdir, "here") != 0 && strcmp(pdir, dir) != 0) {
+        bool monoMode = (GetBeaconMode() == BEACON_MODE_MONO_TURNS);
+        bool includeLegHint = pdir && pdir[0] && strcmp(pdir, "here") != 0 &&
+                              (monoMode ? (legSteps > 0 || strcmp(pdir, dir) != 0) : (strcmp(pdir, dir) != 0));
+        if (includeLegHint) {
             infoMsg = std::string(poi.name) + ": " + TrDir(dir) + ", " +
                       std::to_string(distTiles) + " " + tileWord + ". " +
-                      TrFmt(MSTR_POI_GO_DIR, TrDir(pdir)) + ". " + facingPrefix;
+                      FormatGuideDirectionSpoken(pdir, legSteps, monoMode) + ". " + facingPrefix;
         } else {
             infoMsg = std::string(poi.name) + ": " + TrDir(dir) + ", " +
                       std::to_string(distTiles) + " " + tileWord + ". " + facingPrefix;

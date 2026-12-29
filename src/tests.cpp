@@ -4422,6 +4422,92 @@ TEST(detail_sections_item_and_creature_formatting_and_rebind) {
     ASSERT((int)loaded.MatchPressed('0', false, false, true) == (int)MOD_ACT_DETAIL_LIST);
 }
 
+TEST(mono_beacon_mode_config_and_ini_roundtrip) {
+    SetModLanguageByCode("en");
+
+    ModConfig cfg;
+    ASSERT_INT_EQ(cfg.beaconMode, BEACON_MODE_STEREO);
+    ASSERT_STR_EQ(BeaconModeToIniToken(cfg.beaconMode), "stereo");
+    ASSERT_STR_EQ(FormatBeaconModeValue(cfg.beaconMode).c_str(), "Stereo");
+    ASSERT_STR_EQ(FormatBeaconModeValue(BEACON_MODE_MONO_TURNS).c_str(), "Mono, turn tones");
+
+    // Round-trip mono mode through INI
+    cfg.beaconMode = BEACON_MODE_MONO_TURNS;
+    std::string ini = SerializeModConfig(cfg);
+    ASSERT(ini.find("beacon_mode=mono") != std::string::npos);
+    ModConfig loaded;
+    ParseModConfig(ini, loaded);
+    ASSERT_INT_EQ(loaded.beaconMode, BEACON_MODE_MONO_TURNS);
+
+    // Token parser variants & fallback
+    ASSERT_INT_EQ(ParseBeaconModeToken("mono"), BEACON_MODE_MONO_TURNS);
+    ASSERT_INT_EQ(ParseBeaconModeToken("MONO"), BEACON_MODE_MONO_TURNS);
+    ASSERT_INT_EQ(ParseBeaconModeToken("turn_tones"), BEACON_MODE_MONO_TURNS);
+    ASSERT_INT_EQ(ParseBeaconModeToken("1"), BEACON_MODE_MONO_TURNS);
+    ASSERT_INT_EQ(ParseBeaconModeToken("stereo"), BEACON_MODE_STEREO);
+    ASSERT_INT_EQ(ParseBeaconModeToken("0"), BEACON_MODE_STEREO);
+    ASSERT_INT_EQ(ParseBeaconModeToken("unknown"), BEACON_MODE_STEREO);
+
+    // ResetDefaults restores Stereo
+    loaded.ResetDefaults();
+    ASSERT_INT_EQ(loaded.beaconMode, BEACON_MODE_STEREO);
+}
+
+TEST(mono_leg_steps_turn_tones_and_direction_formatting) {
+    SetModLanguageByCode("en");
+
+    // L-shaped path: 4 tiles south, then 2 tiles east (turn at index 4)
+    std::vector<PathTile> lPath = {
+        {0, 0}, {0, 1}, {0, 2}, {0, 3}, {0, 4}, {1, 4}, {2, 4}
+    };
+    int wpIdx = -1, legSteps = -1;
+    bool hasNextTurn = false;
+    ExtractLegInfo(lPath, wpIdx, legSteps, hasNextTurn);
+    ASSERT_INT_EQ(wpIdx, 4);
+    ASSERT_INT_EQ(legSteps, 4);
+    ASSERT(hasNextTurn);
+
+    // Final straight leg: 2 tiles east to destination (no turn after)
+    std::vector<PathTile> finalLeg = { {0, 4}, {1, 4}, {2, 4} };
+    ExtractLegInfo(finalLeg, wpIdx, legSteps, hasNextTurn);
+    ASSERT_INT_EQ(wpIdx, 2);
+    ASSERT_INT_EQ(legSteps, 2);
+    ASSERT(!hasNextTurn);
+
+    // Single-tile path (already arrived)
+    std::vector<PathTile> arrived = { {2, 4} };
+    ExtractLegInfo(arrived, wpIdx, legSteps, hasNextTurn);
+    ASSERT_INT_EQ(wpIdx, 0);
+    ASSERT_INT_EQ(legSteps, 0);
+    ASSERT(!hasNextTurn);
+
+    // Ascending turn warning tones at 3, 2, 1 steps strictly before a turn
+    ASSERT(TurnWarningToneFreq(4, true) == 0.0);
+    double f3 = TurnWarningToneFreq(3, true);
+    double f2 = TurnWarningToneFreq(2, true);
+    double f1 = TurnWarningToneFreq(1, true);
+    ASSERT(f3 > 0.0 && f2 > f3 && f1 > f2);
+    ASSERT(TurnWarningToneFreq(0, true) == 0.0);
+
+    // No warning tones when approaching final destination (hasNextTurn == false)
+    ASSERT(TurnWarningToneFreq(3, false) == 0.0);
+    ASSERT(TurnWarningToneFreq(2, false) == 0.0);
+    ASSERT(TurnWarningToneFreq(1, false) == 0.0);
+
+    // Stereo vs Mono direction prompt formatting
+    ASSERT_STR_EQ(FormatGuideDirectionSpoken("south", 4, false).c_str(), "Go south");
+    ASSERT_STR_EQ(FormatGuideDirectionSpoken("south", 4, true).c_str(),  "south 4");
+    ASSERT_STR_EQ(FormatGuideDirectionSpoken("east",  1, true).c_str(),  "east 1");
+    ASSERT_STR_EQ(FormatGuideDirectionSpoken("west",  0, true).c_str(),  "west");
+    ASSERT_STR_EQ(FormatGuideDirectionSpoken("here",  0, true).c_str(),  "");
+
+    // Localized formatting (German)
+    SetModLanguageByCode("de");
+    ASSERT_STR_EQ(FormatGuideDirectionSpoken("south", 4, false).c_str(), "Geh nach Süden");
+    ASSERT_STR_EQ(FormatGuideDirectionSpoken("south", 4, true).c_str(),  "Süden 4");
+    SetModLanguageByCode("en");
+}
+
 int main() {
     printf("=== Siralim Ultimate Accessibility Proxy Tests ===\n\n");
 
@@ -4767,6 +4853,10 @@ int main() {
 
     printf("\n[On-Demand Detail Sections (Ctrl+1..4, Ctrl+0)]\n");
     RUN_TEST(detail_sections_item_and_creature_formatting_and_rebind);
+
+    printf("\n[Mono / Turn-Tones Beacon Mode & Leg-Step Prompts]\n");
+    RUN_TEST(mono_beacon_mode_config_and_ini_roundtrip);
+    RUN_TEST(mono_leg_steps_turn_tones_and_direction_formatting);
 
     printf("\n=== Results: %d/%d passed", g_testsPassed, g_testsRun);
     if (g_testsFailed > 0) {

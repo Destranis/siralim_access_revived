@@ -51,8 +51,8 @@ HOTKEYS (the game's own controls continue to work normally)
 
 General and Help:
 - F2: Open in-game Mod Settings (adjust navigation beacon volume and
-  rebind all mod hotkeys; saved to siralim_access_config.ini in the
-  game folder)
+  mode, and rebind all mod hotkeys; saved to siralim_access_config.ini
+  in the game folder)
 - F1: Speak all current mod keybindings
 - F12: Toggle debug logging (writes accessibility_proxy.log in the
   game folder)
@@ -74,11 +74,18 @@ Navigation and Exploration (active during overworld/dungeon movement):
   distance and direction, and which way you are facing
 - Backspace: Stop navigation (Escape opens the game menu as usual)
 
-While navigating, the beacon beeps until you arrive: stereo panning
-tells you east or west (left = west, right = east), pitch tells you
-north or south (higher = north, lower = south), and the beeps get
-faster as you get closer. Around walls it points to the next corner
-of the path instead of straight at the target. Arrival is announced.
+While navigating, the default Stereo beacon beeps until you arrive:
+stereo panning tells you east or west (left = west, right = east),
+pitch tells you north or south (higher = north, lower = south), and
+the beeps get faster as you get closer. Around walls it points to the
+next corner of the path instead of straight at the target. Arrival is
+announced.
+
+For mono audio or speaker play, you can switch Beacon mode in F2 Mod
+Settings to "Mono, turn tones": continuous beeping turns off, spoken
+turn prompts switch to direction-first with step counts (for example,
+"south 4"), and 3 ascending tones play at 3, 2, and 1 steps before
+each turn.
 
 Party, Quests, Realm, and Menus:
 - Equals (=): Read party creature stats

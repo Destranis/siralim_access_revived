@@ -18,8 +18,12 @@ static volatile double g_beaconPanR = 0.5;         // 0.0-1.0
 static volatile int g_beaconIntervalMs = 400;      // ms between beeps
 static volatile bool g_beaconRunning = false;
 static volatile int g_beaconVolume = 50;           // 0..100 (0 = muted, 50 = 14000 amplitude, 100 = 28000)
+static volatile int g_beaconMode = 0;              // 0 = Stereo continuous pulse, 1 = Mono turn tones only
 static volatile bool g_beaconPreviewRequested = false;
 static volatile int g_beaconPreviewVol = 50;
+static volatile int g_beaconPreviewStyle = 0;      // 0 = single 500Hz beep, 1 = 3-tone ascending preview
+static volatile bool g_beaconToneRequested = false;
+static volatile double g_beaconToneFreq = 500.0;
 
 // Target position for beacon (real POI destination — owns arrival & distance tempo)
 static volatile double g_beaconTargetX = 0.0;
@@ -79,12 +83,29 @@ static inline int GetBeaconVolume() {
     return g_beaconVolume;
 }
 
-// Request a single short centered preview beep on the beacon thread (safe to call from main thread).
-static inline void RequestBeaconPreviewBeep(int pct) {
+static inline void SetBeaconMode(int mode) {
+    g_beaconMode = (mode == 1) ? 1 : 0;
+}
+
+static inline int GetBeaconMode() {
+    return g_beaconMode;
+}
+
+// Request a centered preview beep (or 3 ascending turn tones when ascendingPreview=true)
+// on the beacon thread (safe to call from main thread).
+static inline void RequestBeaconPreviewBeep(int pct, bool ascendingPreview = false) {
     if (pct <= 0) return;
     if (pct > 100) pct = 100;
     g_beaconPreviewVol = pct;
+    g_beaconPreviewStyle = ascendingPreview ? 1 : 0;
     g_beaconPreviewRequested = true;
+}
+
+// Request a single centered turn-warning tone on the beacon thread (Mono / Turn Tones mode).
+static inline void RequestBeaconTurnTone(double freq) {
+    if (freq <= 0.0 || g_beaconVolume <= 0) return;
+    g_beaconToneFreq = freq;
+    g_beaconToneRequested = true;
 }
 
 static void GenerateBeepBuffer(double freq, double panLeft, double panRight, double amplitude) {
@@ -136,25 +157,52 @@ static DWORD WINAPI BeaconThreadProc(LPVOID param) {
     while (g_beaconRunning) {
         if (g_beaconPreviewRequested) {
             g_beaconPreviewRequested = false;
+            int style = g_beaconPreviewStyle;
             double amp = BeaconAmplitudeFromPercent(g_beaconPreviewVol);
             if (amp > 0.0) {
-                GenerateBeepBuffer(500.0, 0.7, 0.7, amp);
-                PlayBeepBuffer();
+                if (style == 1) {
+                    static const double kPreviewFreqs[3] = { 440.0, 587.33, 783.99 };
+                    for (int k = 0; k < 3 && g_beaconRunning && !g_beaconPreviewRequested; ++k) {
+                        GenerateBeepBuffer(kPreviewFreqs[k], 0.7, 0.7, amp);
+                        PlayBeepBuffer();
+                        for (int e = 0; e < 110 && g_beaconRunning && !g_beaconPreviewRequested; e += 25) {
+                            int step = (110 - e < 25) ? (110 - e) : 25;
+                            Sleep(step);
+                        }
+                    }
+                } else {
+                    GenerateBeepBuffer(500.0, 0.7, 0.7, amp);
+                    PlayBeepBuffer();
+                    Sleep(90);
+                }
             }
-            Sleep(90);
             continue;
         }
-        if (g_beaconActive) {
+        if (g_beaconToneRequested) {
+            g_beaconToneRequested = false;
+            double freq = g_beaconToneFreq;
+            double amp = BeaconAmplitudeFromPercent(g_beaconVolume);
+            if (amp > 0.0 && freq > 0.0) {
+                GenerateBeepBuffer(freq, 0.7, 0.7, amp);
+                PlayBeepBuffer();
+                Sleep(85);
+            }
+            continue;
+        }
+        if (g_beaconActive && g_beaconMode == 0) {
             double amp = BeaconAmplitudeFromPercent(g_beaconVolume);
             if (amp > 0.0) {
                 GenerateBeepBuffer(g_beaconFreq, g_beaconPanL, g_beaconPanR, amp);
                 PlayBeepBuffer();
             }
-            // Sleep in small slices so stopping or preview requests respond immediately
+            // Sleep in small slices so stopping, mode switches, or preview/tone requests respond immediately
             int sleepMs = g_beaconIntervalMs;
             if (sleepMs < 100) sleepMs = 100;
             if (sleepMs > 1000) sleepMs = 1000;
-            for (int elapsed = 0; elapsed < sleepMs && g_beaconRunning && !g_beaconPreviewRequested; elapsed += 25) {
+            for (int elapsed = 0;
+                 elapsed < sleepMs && g_beaconRunning && !g_beaconPreviewRequested &&
+                 !g_beaconToneRequested && g_beaconMode == 0;
+                 elapsed += 25) {
                 int step = (sleepMs - elapsed < 25) ? (sleepMs - elapsed) : 25;
                 Sleep(step);
             }
@@ -341,4 +389,5 @@ static void SetBeaconTarget(double targetX, double targetY, const char* name = N
 
 static void StopBeacon() {
     g_beaconActive = false;
+    g_beaconToneRequested = false;
 }
