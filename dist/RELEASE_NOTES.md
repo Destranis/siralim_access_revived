@@ -16,8 +16,11 @@ Press F1 in-game to hear all mod keys, or F2 to open Mod Settings. The README in
 
 ## What's new
 
-- **Blocked castle pathfinding and decoration obstacle fixes**:
-  - When a placed decoration or wall completely blocks the path to a target (or traps you in an enclosed spot), navigation now announces `"Path blocked"` (localized in all 15 languages) and pauses the audio beacon instead of silently steering straight into the obstacle, then automatically resumes if the blockage clears.
-  - Increased the 4-cardinal A* search budget so long castle detours around placed decorations find the open route instead of giving up early.
-  - Saved NPC standing spots (`npc_interact_points.txt`) are now checked for live walkability so placing a decoration on an old spot automatically reroutes to an open side of the NPC instead of stalling.
-  - Surrounded targets and blocked fixed standing spots (such as the Menagerie or Reliquary) now properly report as blocked instead of routing to an un-interactable tile outside the decorations.
+- **Controller support.** The mod now works with any controller the game supports: Xbox, PlayStation, Nintendo Switch Pro, Steam Input and most generic controllers. Button names are spoken the way they are printed on your controller, and the mod announces when a controller is connected or disconnected.
+  - Menus, dialogs, battles and the mod's own reading screens are spoken while you move with the D-pad or the left stick. Holding a direction scrolls calmly, one item at a time, so every item is read.
+  - Speech no longer goes silent or lags with a controller. The game turns controller input into simulated keystrokes, which made the screen reader stop talking; the mod now passes those keys to the game without creating system keystrokes, and each controller press interrupts old speech just like a key press does.
+  - Default buttons: RB and LB next and previous point of interest, LT + RB and LT + LB next and previous category, RT closest point of interest, right stick up current quest, right stick right party stats, right stick down realm effects, right stick left menu information, right stick click current point of interest and facing, left stick click stop navigation, LT + B last tutorial, LT + D-pad detail sections 1 to 4, LT + A list detail sections, LT + View all bindings, LT + Menu Mod Settings.
+  - Holding LT turns on the mod layer: while it is held the game ignores the controller, so LT can be combined with any button. The right stick no longer walks; walking stays on the D-pad and the left stick.
+  - Mod Settings (F2 or LT + Menu) works fully with the controller, shows each action's controller button, can rebind it (press A, then the new button or an LT combination), and has a new "Controller support" on/off option.
+  - The welcome screen tells controller players which buttons continue and read the controls.
+- New messages are translated into all 15 languages.

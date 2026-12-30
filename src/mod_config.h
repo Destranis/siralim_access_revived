@@ -10,6 +10,7 @@
 #include <cstring>
 #include <cctype>
 #include "mod_i18n.h"
+#include "gamepad.h"
 
 // Virtual-key fallback constants so this header compiles cleanly even without <windows.h>
 #ifndef VK_BACK
@@ -207,6 +208,41 @@ static inline KeyBinding DefaultKeyBinding(ModAction act) {
         case MOD_ACT_DEBUG_TOGGLE:    return { VK_F12,       false, false, false };
         default:                      return {};
     }
+}
+
+// Default controller bindings (layout chosen by the user 2026-12-30). Walking and menus keep the D-pad and
+// left stick. Shoulders browse points of interest, the right stick (hidden from the game) reads info.
+// Only buttons the game never reads are used bare; everything else goes through the LT mod layer.
+static inline GamepadBinding DefaultGamepadBinding(ModAction act) {
+    GamepadBinding b;
+    switch (act) {
+        case MOD_ACT_MENU:            b.button = GP_START;      b.mod = true;  break;
+        case MOD_ACT_HELP:            b.button = GP_BACK;       b.mod = true;  break;
+        case MOD_ACT_POI_NEXT:        b.button = GP_RB;         break;
+        case MOD_ACT_POI_PREV:        b.button = GP_LB;         break;
+        case MOD_ACT_POI_CLOSEST:     b.button = GP_RT;         break;
+        case MOD_ACT_CAT_NEXT:        b.button = GP_RB;         b.mod = true;  break;
+        case MOD_ACT_CAT_PREV:        b.button = GP_LB;         b.mod = true;  break;
+        case MOD_ACT_POI_INFO:        b.button = GP_RS;         break;
+        case MOD_ACT_STOP_NAV:        b.button = GP_LS;         break;
+        case MOD_ACT_PARTY_STATS:     b.button = GP_RSTICK_RIGHT; break;
+        case MOD_ACT_REALM_EFFECTS:   b.button = GP_RSTICK_DOWN;  break;
+        case MOD_ACT_QUEST_INFO:      b.button = GP_RSTICK_UP;    break;
+        case MOD_ACT_TUTORIAL_RECALL: b.button = GP_FACE2;      b.mod = true;  break;
+        case MOD_ACT_MENU_INFO:       b.button = GP_RSTICK_LEFT;  break;
+        case MOD_ACT_DETAIL_1:        b.button = GP_DPAD_UP;    b.mod = true;  break;
+        case MOD_ACT_DETAIL_2:        b.button = GP_DPAD_RIGHT; b.mod = true;  break;
+        case MOD_ACT_DETAIL_3:        b.button = GP_DPAD_DOWN;  b.mod = true;  break;
+        case MOD_ACT_DETAIL_4:        b.button = GP_DPAD_LEFT;  b.mod = true;  break;
+        case MOD_ACT_DETAIL_LIST:     b.button = GP_FACE1;      b.mod = true;  break;
+        case MOD_ACT_DEBUG_TOGGLE:    break; // unbound on the controller
+        default:                      break;
+    }
+    return b;
+}
+
+static inline std::string ModActionPadIniKey(ModAction act) {
+    return std::string("pad_") + ModActionIniKey(act);
 }
 
 // ============================================================
@@ -499,15 +535,19 @@ static inline int ParseBeaconModeToken(const std::string& val) {
 struct ModConfig {
     int beaconVolume = 50;                 // 0..100 (0 = muted, 50 = original default volume, 100 = max)
     int beaconMode   = BEACON_MODE_STEREO; // BEACON_MODE_STEREO or BEACON_MODE_MONO_TURNS
+    bool controllerEnabled = true;         // mod reacts to controller buttons
     KeyBinding keys[MOD_ACT_COUNT];
+    GamepadBinding pads[MOD_ACT_COUNT];
 
     ModConfig() { ResetDefaults(); }
 
     void ResetDefaults() {
         beaconVolume = 50;
         beaconMode   = BEACON_MODE_STEREO;
+        controllerEnabled = true;
         for (int i = 0; i < MOD_ACT_COUNT; ++i) {
             keys[i] = DefaultKeyBinding((ModAction)i);
+            pads[i] = DefaultGamepadBinding((ModAction)i);
         }
     }
 
@@ -544,6 +584,50 @@ struct ModConfig {
         return SetBinding(act, DefaultKeyBinding(act), outSwapped);
     }
 
+    // Controller counterpart of SetBinding (same conflict rules: the Mod Settings binding is swapped,
+    // any other conflicting action is unbound). Invalid bindings (bare game button, the modifier
+    // itself) are rejected and return -2 without changing anything.
+    int SetGamepadBinding(ModAction act, const GamepadBinding& binding, bool* outSwapped = nullptr) {
+        if (outSwapped) *outSwapped = false;
+        if (act < 0 || act >= MOD_ACT_COUNT) return -1;
+        if (!GpBindingIsValid(binding)) return -2;
+        GamepadBinding prev = pads[act];
+        int conflict = -1;
+        if (!binding.IsUnbound()) {
+            for (int i = 0; i < MOD_ACT_COUNT; ++i) {
+                if (i == (int)act) continue;
+                if (!pads[i].IsUnbound() && pads[i] == binding) {
+                    conflict = i;
+                    if (i == (int)MOD_ACT_MENU) {
+                        pads[i] = prev.IsUnbound() ? DefaultGamepadBinding(MOD_ACT_MENU) : prev;
+                        if (outSwapped) *outSwapped = true;
+                    } else {
+                        pads[i] = GamepadBinding{};
+                    }
+                    break;
+                }
+            }
+        }
+        pads[act] = binding;
+        return conflict;
+    }
+
+    int ResetGamepadBinding(ModAction act, bool* outSwapped = nullptr) {
+        return SetGamepadBinding(act, DefaultGamepadBinding(act), outSwapped);
+    }
+
+    // Match a freshly pressed controller button. `modHeld` = the LT modifier is down; the modifier
+    // state must match exactly (a bare binding never fires while LT is held, and vice versa).
+    ModAction MatchGamepadPressed(int button, bool modHeld) const {
+        if (button < 0 || button >= GP_BUTTON_COUNT || button == GP_MODIFIER_BUTTON) return MOD_ACT_COUNT;
+        for (int i = 0; i < MOD_ACT_COUNT; ++i) {
+            const GamepadBinding& b = pads[i];
+            if (b.IsUnbound()) continue;
+            if (b.button == button && b.mod == modHeld) return (ModAction)i;
+        }
+        return MOD_ACT_COUNT;
+    }
+
     // Match a pressed key + current modifier state against all configured bindings.
     // Exact modifier match is required, preferring higher modifier specificity if any overlap.
     // Returns MOD_ACT_COUNT if no binding matches.
@@ -572,11 +656,20 @@ static inline std::string SerializeModConfig(const ModConfig& cfg) {
     out += "[Audio]\n";
     out += "beacon_volume=" + std::to_string(ClampBeaconVolume(cfg.beaconVolume)) + "\n";
     out += "beacon_mode=" + std::string(BeaconModeToIniToken(cfg.beaconMode)) + "\n\n";
+    out += "[Controller]\n";
+    out += std::string("controller=") + (cfg.controllerEnabled ? "on" : "off") + "\n\n";
     out += "[Keybindings]\n";
     for (int i = 0; i < MOD_ACT_COUNT; ++i) {
         out += ModActionIniKey((ModAction)i);
         out += "=";
         out += SerializeKeyBinding(cfg.keys[i]);
+        out += "\n";
+    }
+    out += "\n[ControllerBindings]\n";
+    for (int i = 0; i < MOD_ACT_COUNT; ++i) {
+        out += ModActionPadIniKey((ModAction)i);
+        out += "=";
+        out += SerializeGamepadBinding(cfg.pads[i]);
         out += "\n";
     }
     return out;
@@ -614,6 +707,24 @@ static inline void ParseModConfig(const std::string& text, ModConfig& cfg) {
         }
         if (key == "beacon_mode") {
             cfg.beaconMode = ParseBeaconModeToken(val);
+            continue;
+        }
+        if (key == "controller") {
+            std::string low = GpLower(val);
+            cfg.controllerEnabled = !(low == "off" || low == "0" || low == "false" || low == "no");
+            continue;
+        }
+        if (key.rfind("pad_", 0) == 0) {
+            for (int i = 0; i < MOD_ACT_COUNT; ++i) {
+                if (key == ModActionPadIniKey((ModAction)i)) {
+                    GamepadBinding gb;
+                    if (ParseGamepadBinding(val, gb)) {
+                        if (i == (int)MOD_ACT_MENU && gb.IsUnbound()) gb = DefaultGamepadBinding(MOD_ACT_MENU);
+                        cfg.pads[i] = gb;
+                    }
+                    break;
+                }
+            }
             continue;
         }
         for (int i = 0; i < MOD_ACT_COUNT; ++i) {
@@ -672,7 +783,9 @@ static inline std::string FormatBeaconModeValue(int mode) {
 }
 
 // Build live F1 help text reflecting the user's currently bound keys (in the active language).
-static inline std::string FormatDynamicHelpText(const ModConfig& cfg) {
+// With includeController, the controller bindings follow (named for the detected controller family).
+static inline std::string FormatDynamicHelpText(const ModConfig& cfg, bool includeController = false,
+                                                GpStyle padStyle = GP_STYLE_XBOX) {
     std::string out = std::string(Tr(MSTR_MODMENU_KEY_HEADER)) + ". ";
     bool first = true;
     for (int i = 0; i < MOD_ACT_COUNT; ++i) {
@@ -683,5 +796,17 @@ static inline std::string FormatDynamicHelpText(const ModConfig& cfg) {
         out += FormatKeyBindingSpoken(b) + ": " + Tr(ModActionNameId((ModAction)i));
     }
     out += ".";
+    if (includeController && cfg.controllerEnabled) {
+        out += " " + std::string(Tr(MSTR_GP_HELP_HEADER)) + ". ";
+        bool firstPad = true;
+        for (int i = 0; i < MOD_ACT_COUNT; ++i) {
+            const GamepadBinding& g = cfg.pads[i];
+            if (g.IsUnbound()) continue;
+            if (!firstPad) out += ", ";
+            firstPad = false;
+            out += FormatGamepadBindingSpoken(g, padStyle) + ": " + Tr(ModActionNameId((ModAction)i));
+        }
+        out += ".";
+    }
     return out;
 }

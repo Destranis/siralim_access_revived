@@ -4612,6 +4612,523 @@ TEST(path_blocked_i18n_all_languages) {
     SetModLanguageByCode("en");
 }
 
+// ============================================================
+// Controller (gamepad) support — gamepad.h + controller bindings in mod_config.h
+// ============================================================
+
+TEST(gamepad_style_detection_all_controller_families) {
+    // Xbox family / XInput / Steam Input / unknown pads -> Xbox naming
+    ASSERT_INT_EQ(DetectGamepadStyle("XInput STANDARD GAMEPAD"), GP_STYLE_XBOX);
+    ASSERT_INT_EQ(DetectGamepadStyle("Xbox 360 Controller"), GP_STYLE_XBOX);
+    ASSERT_INT_EQ(DetectGamepadStyle("Xbox Wireless Controller"), GP_STYLE_XBOX);
+    ASSERT_INT_EQ(DetectGamepadStyle("Controller (Xbox One For Windows)"), GP_STYLE_XBOX);
+    ASSERT_INT_EQ(DetectGamepadStyle("Steam Virtual Gamepad"), GP_STYLE_XBOX);
+    ASSERT_INT_EQ(DetectGamepadStyle("8BitDo SN30 Pro"), GP_STYLE_XBOX);
+    ASSERT_INT_EQ(DetectGamepadStyle("Logitech Dual Action"), GP_STYLE_XBOX);
+    ASSERT_INT_EQ(DetectGamepadStyle(""), GP_STYLE_XBOX);
+    // PlayStation family (DirectInput product strings)
+    ASSERT_INT_EQ(DetectGamepadStyle("Wireless Controller"), GP_STYLE_PLAYSTATION);
+    ASSERT_INT_EQ(DetectGamepadStyle("DualSense Wireless Controller"), GP_STYLE_PLAYSTATION);
+    ASSERT_INT_EQ(DetectGamepadStyle("DUALSHOCK 4 Wireless Controller"), GP_STYLE_PLAYSTATION);
+    ASSERT_INT_EQ(DetectGamepadStyle("PS4 Controller"), GP_STYLE_PLAYSTATION);
+    ASSERT_INT_EQ(DetectGamepadStyle("PS5 Controller"), GP_STYLE_PLAYSTATION);
+    ASSERT_INT_EQ(DetectGamepadStyle("PLAYSTATION(R)3 Controller"), GP_STYLE_PLAYSTATION);
+    ASSERT_INT_EQ(DetectGamepadStyle("Sony Interactive Entertainment Controller"), GP_STYLE_PLAYSTATION);
+    // Nintendo family
+    ASSERT_INT_EQ(DetectGamepadStyle("Nintendo Switch Pro Controller"), GP_STYLE_NINTENDO);
+    ASSERT_INT_EQ(DetectGamepadStyle("Pro Controller"), GP_STYLE_NINTENDO);
+    ASSERT_INT_EQ(DetectGamepadStyle("Joy-Con (L/R)"), GP_STYLE_NINTENDO);
+    // An XInput wrapper naming the PS pad still behaves (and is labelled) like an Xbox pad
+    ASSERT_INT_EQ(DetectGamepadStyle("XInput PS4 wrapper"), GP_STYLE_XBOX);
+    ASSERT_STR_EQ(GpStyleName(GP_STYLE_XBOX), "Xbox");
+    ASSERT_STR_EQ(GpStyleName(GP_STYLE_PLAYSTATION), "PlayStation");
+    ASSERT_STR_EQ(GpStyleName(GP_STYLE_NINTENDO), "Nintendo");
+}
+
+TEST(gamepad_button_names_follow_controller_family) {
+    SetModLanguageByCode("en");
+    // Same physical position, label printed on each family's controller
+    ASSERT_STR_EQ(GpButtonSpokenName(GP_FACE1, GP_STYLE_XBOX).c_str(), "A");
+    ASSERT_STR_EQ(GpButtonSpokenName(GP_FACE1, GP_STYLE_PLAYSTATION).c_str(), "Cross");
+    ASSERT_STR_EQ(GpButtonSpokenName(GP_FACE1, GP_STYLE_NINTENDO).c_str(), "B");
+    ASSERT_STR_EQ(GpButtonSpokenName(GP_FACE2, GP_STYLE_XBOX).c_str(), "B");
+    ASSERT_STR_EQ(GpButtonSpokenName(GP_FACE2, GP_STYLE_PLAYSTATION).c_str(), "Circle");
+    ASSERT_STR_EQ(GpButtonSpokenName(GP_FACE2, GP_STYLE_NINTENDO).c_str(), "A");
+    ASSERT_STR_EQ(GpButtonSpokenName(GP_FACE3, GP_STYLE_PLAYSTATION).c_str(), "Square");
+    ASSERT_STR_EQ(GpButtonSpokenName(GP_FACE4, GP_STYLE_PLAYSTATION).c_str(), "Triangle");
+    ASSERT_STR_EQ(GpButtonSpokenName(GP_LT, GP_STYLE_XBOX).c_str(), "LT");
+    ASSERT_STR_EQ(GpButtonSpokenName(GP_LT, GP_STYLE_PLAYSTATION).c_str(), "L2");
+    ASSERT_STR_EQ(GpButtonSpokenName(GP_LT, GP_STYLE_NINTENDO).c_str(), "ZL");
+    ASSERT_STR_EQ(GpButtonSpokenName(GP_RB, GP_STYLE_PLAYSTATION).c_str(), "R1");
+    ASSERT_STR_EQ(GpButtonSpokenName(GP_START, GP_STYLE_XBOX).c_str(), "Menu");
+    ASSERT_STR_EQ(GpButtonSpokenName(GP_START, GP_STYLE_PLAYSTATION).c_str(), "Options");
+    ASSERT_STR_EQ(GpButtonSpokenName(GP_START, GP_STYLE_NINTENDO).c_str(), "Plus");
+    ASSERT_STR_EQ(GpButtonSpokenName(GP_BACK, GP_STYLE_NINTENDO).c_str(), "Minus");
+    ASSERT_STR_EQ(GpButtonSpokenName(GP_RS, GP_STYLE_PLAYSTATION).c_str(), "R3");
+    ASSERT_STR_EQ(GpButtonSpokenName(GP_RS, GP_STYLE_XBOX).c_str(), "Right stick click");
+    ASSERT_STR_EQ(GpButtonSpokenName(GP_DPAD_UP, GP_STYLE_NINTENDO).c_str(), "D-pad up");
+    // Every button has a non-empty name in every family and every language
+    for (int lang = 0; lang < MOD_LANG_COUNT; lang++) {
+        SetModLanguageIndex(lang);
+        for (int st = 0; st < GP_STYLE_COUNT; st++) {
+            for (int b = 0; b < GP_BUTTON_COUNT; b++) {
+                ASSERT(!GpButtonSpokenName(b, (GpStyle)st).empty());
+            }
+        }
+    }
+    SetModLanguageByCode("de");
+    ASSERT_STR_EQ(GpButtonSpokenName(GP_DPAD_LEFT, GP_STYLE_XBOX).c_str(), "Steuerkreuz links");
+    SetModLanguageByCode("en");
+    GamepadBinding combo; combo.button = GP_RB; combo.mod = true;
+    ASSERT_STR_EQ(FormatGamepadBindingSpoken(combo, GP_STYLE_XBOX).c_str(), "LT + RB");
+    ASSERT_STR_EQ(FormatGamepadBindingSpoken(combo, GP_STYLE_PLAYSTATION).c_str(), "L2 + R1");
+    ASSERT_STR_EQ(FormatGamepadBindingSpoken(combo, GP_STYLE_NINTENDO).c_str(), "ZL + R");
+    ASSERT_STR_EQ(FormatGamepadBindingSpoken(GamepadBinding{}, GP_STYLE_XBOX).c_str(), Tr(MSTR_MODMENU_NOT_BOUND));
+}
+
+TEST(gamepad_gm_constants_and_game_button_rules) {
+    // GameMaker gp_* constants: gp_face1 = 32769 ... gp_padr = 32784
+    ASSERT_INT_EQ(GpButtonToGmConstant(GP_FACE1), 32769);
+    ASSERT_INT_EQ(GpButtonToGmConstant(GP_FACE2), 32770);
+    ASSERT_INT_EQ(GpButtonToGmConstant(GP_FACE4), 32772);
+    ASSERT_INT_EQ(GpButtonToGmConstant(GP_LB), 32773);
+    ASSERT_INT_EQ(GpButtonToGmConstant(GP_LT), 32775);
+    ASSERT_INT_EQ(GpButtonToGmConstant(GP_BACK), 32777);
+    ASSERT_INT_EQ(GpButtonToGmConstant(GP_START), 32778);
+    ASSERT_INT_EQ(GpButtonToGmConstant(GP_RS), 32780);
+    ASSERT_INT_EQ(GpButtonToGmConstant(GP_DPAD_UP), 32781);
+    ASSERT_INT_EQ(GpButtonToGmConstant(GP_DPAD_DOWN), 32782);
+    ASSERT_INT_EQ(GpButtonToGmConstant(GP_DPAD_LEFT), 32783);
+    ASSERT_INT_EQ(GpButtonToGmConstant(GP_DPAD_RIGHT), 32784);
+    ASSERT_INT_EQ(GpButtonToGmConstant(-1), -1);
+    ASSERT_INT_EQ(GpButtonToGmConstant(GP_RSTICK_UP), -1);      // virtual buttons have no gp_* constant
+    ASSERT_INT_EQ(GpButtonToGmConstant(GP_RSTICK_RIGHT), -1);
+    ASSERT_INT_EQ(GM_GP_AXIS_RH, 32787);
+    ASSERT_INT_EQ(GM_GP_AXIS_RV, 32788);
+    for (int b = GP_RSTICK_UP; b <= GP_RSTICK_RIGHT; b++) ASSERT(!GpIsGameButton(b)); // hidden from the game
+    ASSERT_INT_EQ(GpButtonToGmConstant(GP_BUTTON_COUNT), -1);
+    ASSERT_INT_EQ(GM_GP_AXIS_LH, 32785);
+    ASSERT_INT_EQ(GM_GP_AXIS_LV, 32786);
+    // The buttons the game maps to W A S D E Q F (from obj_resolution_Step_0)
+    for (int b = GP_FACE1; b <= GP_FACE4; b++) ASSERT(GpIsGameButton(b));
+    for (int b = GP_DPAD_UP; b <= GP_DPAD_RIGHT; b++) ASSERT(GpIsGameButton(b));
+    ASSERT(!GpIsGameButton(GP_LB));
+    ASSERT(!GpIsGameButton(GP_RB));
+    ASSERT(!GpIsGameButton(GP_LT));
+    ASSERT(!GpIsGameButton(GP_RT));
+    ASSERT(!GpIsGameButton(GP_BACK));
+    ASSERT(!GpIsGameButton(GP_START));
+    ASSERT(!GpIsGameButton(GP_LS));
+    ASSERT(!GpIsGameButton(GP_RS));
+    ASSERT_INT_EQ(kGpMappedGameKeys[0], 'W');
+    ASSERT_INT_EQ(kGpMappedGameKeys[1], 'A');
+    ASSERT_INT_EQ(kGpMappedGameKeys[2], 'S');
+    ASSERT_INT_EQ(kGpMappedGameKeys[3], 'D');
+    ASSERT_INT_EQ(kGpMappedGameKeys[4], 'E');
+    ASSERT_INT_EQ(kGpMappedGameKeys[5], 'Q');
+    ASSERT_INT_EQ(kGpMappedGameKeys[6], 'F');
+    // Validity: bare game buttons need the modifier; the modifier itself is never a binding
+    GamepadBinding b;
+    b.button = GP_FACE1; b.mod = false; ASSERT(!GpBindingIsValid(b));
+    b.mod = true;                        ASSERT(GpBindingIsValid(b));
+    b.button = GP_RB; b.mod = false;     ASSERT(GpBindingIsValid(b));
+    b.button = GP_LT; b.mod = false;     ASSERT(!GpBindingIsValid(b));
+    b.button = GP_LT; b.mod = true;      ASSERT(!GpBindingIsValid(b));
+    ASSERT(GpBindingIsValid(GamepadBinding{}));
+}
+
+TEST(gamepad_binding_ini_tokens_roundtrip_and_aliases) {
+    for (int b = 0; b < GP_BUTTON_COUNT; b++) {
+        for (int m = 0; m < 2; m++) {
+            GamepadBinding in; in.button = b; in.mod = (m == 1);
+            if (!GpBindingIsValid(in)) continue;
+            std::string tok = SerializeGamepadBinding(in);
+            GamepadBinding out;
+            ASSERT(ParseGamepadBinding(tok, out));
+            ASSERT(out == in);
+        }
+    }
+    GamepadBinding g;
+    ASSERT(ParseGamepadBinding("LT+RB", g));       ASSERT_INT_EQ(g.button, GP_RB); ASSERT(g.mod);
+    ASSERT(ParseGamepadBinding(" lt + dpadup ", g)); ASSERT_INT_EQ(g.button, GP_DPAD_UP); ASSERT(g.mod);
+    ASSERT(ParseGamepadBinding("L2+Cross", g));    ASSERT_INT_EQ(g.button, GP_FACE1); ASSERT(g.mod);
+    ASSERT(ParseGamepadBinding("ZL+Plus", g));     ASSERT_INT_EQ(g.button, GP_START); ASSERT(g.mod);
+    ASSERT(ParseGamepadBinding("R1", g));          ASSERT_INT_EQ(g.button, GP_RB); ASSERT(!g.mod);
+    ASSERT(ParseGamepadBinding("Options", g));     ASSERT_INT_EQ(g.button, GP_START);
+    ASSERT(ParseGamepadBinding("Share", g));       ASSERT_INT_EQ(g.button, GP_BACK);
+    ASSERT(ParseGamepadBinding("R3", g));          ASSERT_INT_EQ(g.button, GP_RS);
+    ASSERT(ParseGamepadBinding("None", g));        ASSERT(g.IsUnbound());
+    ASSERT_STR_EQ(SerializeGamepadBinding(GamepadBinding{}).c_str(), "None");
+    GamepadBinding keep; keep.button = GP_RT;
+    g = keep;
+    ASSERT(!ParseGamepadBinding("A", g));          // bare game button rejected
+    ASSERT(!ParseGamepadBinding("DpadUp", g));
+    ASSERT(!ParseGamepadBinding("LT", g));         // the modifier alone
+    ASSERT(!ParseGamepadBinding("LT+LT", g));
+    ASSERT(!ParseGamepadBinding("RB+A", g));       // only LT can be the modifier
+    ASSERT(!ParseGamepadBinding("LT+RB+A", g));
+    ASSERT(!ParseGamepadBinding("Banana", g));
+    ASSERT(!ParseGamepadBinding("", g));
+    ASSERT(g == keep);                             // failed parses leave the binding untouched
+}
+
+TEST(gamepad_default_bindings_valid_unique_and_free_of_game_buttons) {
+    ModConfig cfg;
+    ASSERT(cfg.controllerEnabled);
+    int bound = 0;
+    for (int i = 0; i < MOD_ACT_COUNT; i++) {
+        const GamepadBinding& a = cfg.pads[i];
+        ASSERT(GpBindingIsValid(a));
+        if (a.IsUnbound()) continue;
+        bound++;
+        // A bare default never uses a button the game reacts to
+        if (!a.mod) ASSERT(!GpIsGameButton(a.button));
+        for (int j = i + 1; j < MOD_ACT_COUNT; j++) {
+            if (!cfg.pads[j].IsUnbound()) ASSERT(!(cfg.pads[j] == a));
+        }
+    }
+    ASSERT_INT_EQ(bound, MOD_ACT_COUNT - 1); // everything except the debug toggle
+    ASSERT(cfg.pads[MOD_ACT_DEBUG_TOGGLE].IsUnbound());
+    ASSERT_INT_EQ(cfg.pads[MOD_ACT_MENU].button, GP_START);
+    ASSERT(cfg.pads[MOD_ACT_MENU].mod);
+    ASSERT_INT_EQ(cfg.pads[MOD_ACT_POI_NEXT].button, GP_RB);
+    ASSERT(!cfg.pads[MOD_ACT_POI_NEXT].mod);
+    ASSERT_INT_EQ(cfg.pads[MOD_ACT_POI_PREV].button, GP_LB);
+    ASSERT_INT_EQ(cfg.pads[MOD_ACT_CAT_NEXT].button, GP_RB);
+    ASSERT(cfg.pads[MOD_ACT_CAT_NEXT].mod);
+    ASSERT_INT_EQ(cfg.pads[MOD_ACT_QUEST_INFO].button, GP_RSTICK_UP);
+    ASSERT_INT_EQ(cfg.pads[MOD_ACT_PARTY_STATS].button, GP_RSTICK_RIGHT);
+    ASSERT_INT_EQ(cfg.pads[MOD_ACT_REALM_EFFECTS].button, GP_RSTICK_DOWN);
+    ASSERT_INT_EQ(cfg.pads[MOD_ACT_MENU_INFO].button, GP_RSTICK_LEFT);
+    // Walking controls (D-pad, left stick) are never bare mod buttons
+    for (int i = 0; i < MOD_ACT_COUNT; i++) {
+        const GamepadBinding& a = cfg.pads[i];
+        if (a.IsUnbound()) continue;
+        if (!a.mod) ASSERT(a.button < GP_DPAD_UP || a.button > GP_DPAD_RIGHT);
+    }
+    ASSERT_INT_EQ(cfg.pads[MOD_ACT_DETAIL_1].button, GP_DPAD_UP);
+    ASSERT(cfg.pads[MOD_ACT_DETAIL_1].mod);
+}
+
+TEST(gamepad_matching_requires_exact_modifier_state) {
+    ModConfig cfg;
+    ASSERT_INT_EQ(cfg.MatchGamepadPressed(GP_RB, false), MOD_ACT_POI_NEXT);
+    ASSERT_INT_EQ(cfg.MatchGamepadPressed(GP_RB, true),  MOD_ACT_CAT_NEXT);
+    ASSERT_INT_EQ(cfg.MatchGamepadPressed(GP_LB, false), MOD_ACT_POI_PREV);
+    ASSERT_INT_EQ(cfg.MatchGamepadPressed(GP_LB, true),  MOD_ACT_CAT_PREV);
+    ASSERT_INT_EQ(cfg.MatchGamepadPressed(GP_RSTICK_UP, false),    MOD_ACT_QUEST_INFO);
+    ASSERT_INT_EQ(cfg.MatchGamepadPressed(GP_RSTICK_RIGHT, false), MOD_ACT_PARTY_STATS);
+    ASSERT_INT_EQ(cfg.MatchGamepadPressed(GP_RSTICK_DOWN, false),  MOD_ACT_REALM_EFFECTS);
+    ASSERT_INT_EQ(cfg.MatchGamepadPressed(GP_RSTICK_LEFT, false),  MOD_ACT_MENU_INFO);
+    ASSERT_INT_EQ(cfg.MatchGamepadPressed(GP_RSTICK_RIGHT, true),  MOD_ACT_COUNT);
+    ASSERT_INT_EQ(cfg.MatchGamepadPressed(GP_START, true),  MOD_ACT_MENU);
+    ASSERT_INT_EQ(cfg.MatchGamepadPressed(GP_START, false), MOD_ACT_COUNT);   // free by default
+    ASSERT_INT_EQ(cfg.MatchGamepadPressed(GP_BACK, false), MOD_ACT_COUNT);
+    ASSERT_INT_EQ(cfg.MatchGamepadPressed(GP_BACK, true),  MOD_ACT_HELP);
+    ASSERT_INT_EQ(cfg.MatchGamepadPressed(GP_DPAD_RIGHT, true), MOD_ACT_DETAIL_2);
+    ASSERT_INT_EQ(cfg.MatchGamepadPressed(GP_FACE1, true), MOD_ACT_DETAIL_LIST);
+    // Bare game buttons never fire a mod action (the game owns them)
+    for (int b = 0; b < GP_BUTTON_COUNT; b++) {
+        if (GpIsGameButton(b)) ASSERT_INT_EQ(cfg.MatchGamepadPressed(b, false), MOD_ACT_COUNT);
+    }
+    ASSERT_INT_EQ(cfg.MatchGamepadPressed(GP_LT, false), MOD_ACT_COUNT);
+    ASSERT_INT_EQ(cfg.MatchGamepadPressed(GP_LT, true), MOD_ACT_COUNT);
+    ASSERT_INT_EQ(cfg.MatchGamepadPressed(-1, false), MOD_ACT_COUNT);
+    ASSERT_INT_EQ(cfg.MatchGamepadPressed(99, false), MOD_ACT_COUNT);
+}
+
+TEST(gamepad_rebinding_conflicts_swaps_and_rejects) {
+    ModConfig cfg;
+    GamepadBinding rb; rb.button = GP_RB;
+    // Move Previous POI onto RB: Next POI loses it
+    bool swapped = true;
+    int c = cfg.SetGamepadBinding(MOD_ACT_POI_PREV, rb, &swapped);
+    ASSERT_INT_EQ(c, MOD_ACT_POI_NEXT);
+    ASSERT(!swapped);
+    ASSERT(cfg.pads[MOD_ACT_POI_NEXT].IsUnbound());
+    ASSERT_INT_EQ(cfg.MatchGamepadPressed(GP_RB, false), MOD_ACT_POI_PREV);
+    // Taking the Mod Settings combination swaps instead of leaving Mod Settings unreachable
+    GamepadBinding menu = cfg.pads[MOD_ACT_MENU];
+    GamepadBinding oldQuest = cfg.pads[MOD_ACT_QUEST_INFO];
+    c = cfg.SetGamepadBinding(MOD_ACT_QUEST_INFO, menu, &swapped);
+    ASSERT_INT_EQ(c, MOD_ACT_MENU);
+    ASSERT(swapped);
+    ASSERT(cfg.pads[MOD_ACT_MENU] == oldQuest);
+    ASSERT(cfg.pads[MOD_ACT_QUEST_INFO] == menu);
+    // Invalid bindings are refused without changing anything
+    GamepadBinding bareA; bareA.button = GP_FACE1;
+    GamepadBinding before = cfg.pads[MOD_ACT_HELP];
+    ASSERT_INT_EQ(cfg.SetGamepadBinding(MOD_ACT_HELP, bareA), -2);
+    ASSERT(cfg.pads[MOD_ACT_HELP] == before);
+    GamepadBinding lt; lt.button = GP_LT;
+    ASSERT_INT_EQ(cfg.SetGamepadBinding(MOD_ACT_HELP, lt), -2);
+    // Reset brings defaults back; keyboard bindings are untouched by controller changes
+    cfg.ResetGamepadBinding(MOD_ACT_POI_PREV);
+    ASSERT(cfg.pads[MOD_ACT_POI_PREV] == DefaultGamepadBinding(MOD_ACT_POI_PREV));
+    for (int i = 0; i < MOD_ACT_COUNT; i++) ASSERT(cfg.keys[i] == DefaultKeyBinding((ModAction)i));
+}
+
+TEST(gamepad_config_ini_roundtrip_and_old_config_compat) {
+    ModConfig cfg;
+    cfg.controllerEnabled = false;
+    GamepadBinding x; x.button = GP_FACE3; x.mod = true;
+    cfg.SetGamepadBinding(MOD_ACT_POI_INFO, x);
+    GamepadBinding none;
+    cfg.SetGamepadBinding(MOD_ACT_STOP_NAV, none);
+    std::string ini = SerializeModConfig(cfg);
+    ASSERT(ini.find("[Controller]") != std::string::npos);
+    ASSERT(ini.find("controller=off") != std::string::npos);
+    ASSERT(ini.find("[ControllerBindings]") != std::string::npos);
+    ASSERT(ini.find("pad_poi_info=LT+X") != std::string::npos);
+    ASSERT(ini.find("pad_stop_navigation=None") != std::string::npos);
+    ASSERT(ini.find("pad_poi_next=RB") != std::string::npos);
+    ModConfig back;
+    ParseModConfig(ini, back);
+    ASSERT(!back.controllerEnabled);
+    for (int i = 0; i < MOD_ACT_COUNT; i++) {
+        ASSERT(back.pads[i] == cfg.pads[i]);
+        ASSERT(back.keys[i] == cfg.keys[i]);
+    }
+    // A config written before controller support (no pad_ keys) gets controller defaults
+    ModConfig old;
+    ParseModConfig("[Audio]\nbeacon_volume=70\n[Keybindings]\npoi_next=N\n", old);
+    ASSERT(old.controllerEnabled);
+    ASSERT_INT_EQ(old.keys[MOD_ACT_POI_NEXT].vk, 'N');
+    for (int i = 0; i < MOD_ACT_COUNT; i++) ASSERT(old.pads[i] == DefaultGamepadBinding((ModAction)i));
+    // Keyboard keys never collide with the pad_ keys when parsing
+    ModConfig mix;
+    ParseModConfig("poi_next=N\npad_poi_next=Start\ncontroller=on\n", mix);
+    ASSERT_INT_EQ(mix.keys[MOD_ACT_POI_NEXT].vk, 'N');
+    ASSERT_INT_EQ(mix.pads[MOD_ACT_POI_NEXT].button, GP_START);
+    // Broken / hand-edited values: invalid lines keep defaults, Mod Settings is never unbound
+    ModConfig broken;
+    ParseModConfig("pad_poi_next=A\npad_mod_menu=None\ncontroller=0\n", broken);
+    ASSERT(broken.pads[MOD_ACT_POI_NEXT] == DefaultGamepadBinding(MOD_ACT_POI_NEXT));
+    ASSERT(broken.pads[MOD_ACT_MENU] == DefaultGamepadBinding(MOD_ACT_MENU));
+    ASSERT(!broken.controllerEnabled);
+}
+
+TEST(gamepad_frame_direction_edges_and_repeat) {
+    GamepadFrame f;
+    ASSERT_INT_EQ(GpFrameDirection(f), 0);
+    ASSERT(GpFrameIdle(f));
+    f.ly = -0.9f;                                   ASSERT_INT_EQ(GpFrameDirection(f), GP_DPAD_UP);
+    f.ly = 0.9f;                                    ASSERT_INT_EQ(GpFrameDirection(f), GP_DPAD_DOWN);
+    f.ly = 0.0f; f.lx = -0.6f;                      ASSERT_INT_EQ(GpFrameDirection(f), GP_DPAD_LEFT);
+    f.lx = 0.6f;                                    ASSERT_INT_EQ(GpFrameDirection(f), GP_DPAD_RIGHT);
+    f.lx = 0.3f; f.ly = 0.2f;                       ASSERT_INT_EQ(GpFrameDirection(f), 0); // inside the deadzone
+    ASSERT(GpFrameIdle(f));
+    f.lx = 0.7f; f.ly = -0.8f;                      ASSERT_INT_EQ(GpFrameDirection(f), GP_DPAD_UP); // dominant axis
+    f.down[GP_DPAD_LEFT] = true;                    ASSERT_INT_EQ(GpFrameDirection(f), GP_DPAD_LEFT); // D-pad wins
+    ASSERT(!GpFrameIdle(f));
+
+    GamepadEdges e;
+    GamepadFrame a; a.connected = true; a.down[GP_RB] = true;
+    e.Update(a);
+    ASSERT(e.Pressed(GP_RB));
+    ASSERT(e.Down(GP_RB));
+    e.Update(a);
+    ASSERT(!e.Pressed(GP_RB));                      // held: only one edge
+    ASSERT(e.Down(GP_RB));
+    GamepadFrame none; none.connected = true;
+    e.Update(none);
+    ASSERT(!e.Down(GP_RB));
+    e.Update(a);
+    ASSERT(e.Pressed(GP_RB));                       // pressed again
+    e.Swallow();
+    ASSERT(!e.Pressed(GP_RB));
+    ASSERT(!e.Pressed(-1));
+    ASSERT(!e.Pressed(GP_BUTTON_COUNT));
+
+    GamepadNavRepeater r(24, 5);
+    bool rep = true;
+    ASSERT_INT_EQ(r.Tick(GP_DPAD_DOWN, &rep), GP_DPAD_DOWN); ASSERT(!rep);
+    int fired = 0, firstRepeat = -1;
+    for (int i = 1; i <= 40; i++) {
+        if (r.Tick(GP_DPAD_DOWN, &rep)) { fired++; if (firstRepeat < 0) firstRepeat = i; ASSERT(rep); }
+    }
+    ASSERT_INT_EQ(firstRepeat, 24);                 // first auto-repeat after the initial delay
+    ASSERT_INT_EQ(fired, 4);                        // frames 24, 29, 34, 39
+    ASSERT_INT_EQ(r.Tick(GP_DPAD_UP, &rep), GP_DPAD_UP); ASSERT(!rep); // direction change fires at once
+    ASSERT_INT_EQ(r.Tick(0), 0);
+    ASSERT_INT_EQ(r.Tick(GP_DPAD_UP), GP_DPAD_UP);
+    r.Latch(GP_DPAD_UP);                             // a direction held while capturing never repeats
+    for (int i = 0; i < 100; i++) ASSERT_INT_EQ(r.Tick(GP_DPAD_UP), 0);
+    ASSERT_INT_EQ(r.Tick(GP_DPAD_DOWN), GP_DPAD_DOWN);
+}
+
+TEST(gamepad_game_suppression_is_sticky_until_released) {
+    GamepadFrame idle; idle.connected = true;
+    GamepadFrame lt = idle; lt.down[GP_LT] = true;
+    GamepadFrame ltA = lt; ltA.down[GP_FACE1] = true;
+    GamepadFrame aOnly = idle; aOnly.down[GP_FACE1] = true;
+    GamepadFrame stick = idle; stick.lx = 0.9f;
+    ASSERT(!GpShouldSuppressGame(false, false, false, idle));
+    ASSERT(GpShouldSuppressGame(true, false, false, idle));      // Mod Settings open
+    ASSERT(GpShouldSuppressGame(false, true, false, lt));        // LT layer
+    ASSERT(GpShouldSuppressGame(false, true, true, ltA));
+    // LT released before A: keep the game deaf until A is released too (no stray confirm)
+    ASSERT(GpShouldSuppressGame(false, false, true, aOnly));
+    ASSERT(GpShouldSuppressGame(false, false, true, stick));
+    ASSERT(!GpShouldSuppressGame(false, false, true, idle));
+    // A press that started while the game owned the pad is not taken away
+    ASSERT(!GpShouldSuppressGame(false, false, false, aOnly));
+}
+
+TEST(gamepad_help_text_and_i18n_placeholders) {
+    SetModLanguageByCode("en");
+    ModConfig cfg;
+    std::string kb = FormatDynamicHelpText(cfg);
+    ASSERT(kb.find("Controller buttons") == std::string::npos);
+    std::string all = FormatDynamicHelpText(cfg, true, GP_STYLE_PLAYSTATION);
+    ASSERT(all.find("Controller buttons") != std::string::npos);
+    ASSERT(all.find(std::string("R1: ") + Tr(MSTR_ACT_POI_NEXT)) != std::string::npos);
+    ASSERT(all.find("L2 + Options") != std::string::npos);
+    cfg.controllerEnabled = false;
+    ASSERT(FormatDynamicHelpText(cfg, true, GP_STYLE_XBOX).find("Controller buttons") == std::string::npos);
+    // Every translation keeps the placeholders the code fills in
+    struct { ModStrId id; int n; } fmts[] = {
+        { MSTR_GP_CONNECTED, 1 }, { MSTR_GP_CAPTURE_PROMPT, 3 }, { MSTR_GP_RESERVED, 3 },
+        { MSTR_GP_MENU_HINT, 3 }, { MSTR_GP_ROW, 1 }, { MSTR_GP_SPLASH_HINT, 2 },
+    };
+    for (auto& fm : fmts) {
+        for (int lang = 0; lang < MOD_LANG_COUNT; lang++) {
+            std::string s = TrLang(fm.id, lang);
+            for (int k = 1; k <= fm.n; k++) {
+                std::string ph = "{" + std::to_string(k) + "}";
+                ASSERT(s.find(ph) != std::string::npos);
+            }
+            ASSERT(s.find("{" + std::to_string(fm.n + 1) + "}") == std::string::npos);
+        }
+    }
+    std::string msg = TrFmt(MSTR_GP_CONNECTED, "PlayStation");
+    ASSERT_STR_EQ(msg.c_str(), "Controller connected: PlayStation.");
+    SetModLanguageByCode("en");
+}
+
+TEST(gamepad_menu_hold_paces_held_directions_only_in_menus) {
+    ASSERT_INT_EQ(GpDirectionGameKey(GP_DPAD_UP), 'W');
+    ASSERT_INT_EQ(GpDirectionGameKey(GP_DPAD_DOWN), 'S');
+    ASSERT_INT_EQ(GpDirectionGameKey(GP_DPAD_LEFT), 'A');
+    ASSERT_INT_EQ(GpDirectionGameKey(GP_DPAD_RIGHT), 'D');
+    ASSERT_INT_EQ(GpDirectionGameKey(0), 0);
+
+    // A short tap (shorter than the engage time) is left entirely to the game
+    {
+        GamepadMenuHold h(10, 40, 8);
+        for (int i = 0; i < 9; i++) {
+            GamepadMenuHold::Out o = h.Tick(GP_DPAD_DOWN, true);
+            ASSERT(!o.suppress); ASSERT_INT_EQ(o.pressVk, 0); ASSERT_INT_EQ(o.releaseVk, 0);
+        }
+        GamepadMenuHold::Out o = h.Tick(0, true);
+        ASSERT(!o.suppress);
+        ASSERT(!h.Engaged());
+    }
+    // A long hold in a menu: taken from the game at frame 10, then one tap at 40, 48, 56 ...
+    {
+        GamepadMenuHold h(10, 40, 8);
+        int firstSuppress = -1, presses = 0, releases = 0, firstPress = -1;
+        for (int i = 0; i <= 60; i++) {
+            GamepadMenuHold::Out o = h.Tick(GP_DPAD_DOWN, true);
+            if (o.suppress && firstSuppress < 0) firstSuppress = i;
+            if (o.pressVk) { ASSERT_INT_EQ(o.pressVk, 'S'); presses++; if (firstPress < 0) firstPress = i; }
+            if (o.releaseVk) { ASSERT_INT_EQ(o.releaseVk, 'S'); releases++; }
+        }
+        ASSERT_INT_EQ(firstSuppress, 10);
+        ASSERT_INT_EQ(firstPress, 40);
+        ASSERT_INT_EQ(presses, 3);            // frames 40, 48, 56
+        ASSERT_INT_EQ(releases, 3);           // each tap released on the following frame
+        ASSERT_INT_EQ(h.PendingRelease(), 0);
+        GamepadMenuHold::Out o = h.Tick(0, true);  // let go
+        ASSERT(!o.suppress);
+        ASSERT(!h.Engaged());
+    }
+    // A press of about 38 frames (the length seen in the user's log) gives exactly one move:
+    // the game's own first press only — no racing through the menu
+    {
+        GamepadMenuHold h(10, 40, 8);
+        int presses = 0;
+        for (int i = 0; i < 38; i++) if (h.Tick(GP_DPAD_DOWN, true).pressVk) presses++;
+        ASSERT_INT_EQ(presses, 0);
+    }
+    // Defaults: a d-pad tap shorter than 13 frames (the user taps were 9-11) never engages
+    {
+        GamepadMenuHold h;
+        for (int i = 0; i < 13; i++) ASSERT(!h.Tick(GP_DPAD_DOWN, true).suppress);
+        ASSERT(h.Tick(GP_DPAD_DOWN, true).suppress);   // 13 frames after the press it takes over (game repeat starts ~15)
+    }
+    // Pulses for the mod's own screens (GamepadNavRepeater 40/8): a 38-frame press is ONE pulse of one
+    // frame, so a screen with keyboard-style repeat (22 frames) never repeats, e.g. no "Bottom" spam
+    {
+        GamepadNavRepeater pulse(40, 8);
+        int on = 0, longestRun = 0, run = 0;
+        for (int i = 0; i < 38; i++) {
+            bool down = pulse.Tick(GP_DPAD_DOWN) == GP_DPAD_DOWN;
+            if (down) { on++; run++; if (run > longestRun) longestRun = run; } else run = 0;
+        }
+        ASSERT_INT_EQ(on, 1);
+        ASSERT_INT_EQ(longestRun, 1);
+    }
+    // Walking (not a menu context): never engages, the game keeps the direction
+    {
+        GamepadMenuHold h(10, 40, 8);
+        for (int i = 0; i < 200; i++) {
+            GamepadMenuHold::Out o = h.Tick(GP_DPAD_RIGHT, false);
+            ASSERT(!o.suppress); ASSERT_INT_EQ(o.pressVk, 0);
+        }
+    }
+    // Changing direction while engaged moves at once in the new direction
+    {
+        GamepadMenuHold h(10, 40, 8);
+        for (int i = 0; i <= 15; i++) h.Tick(GP_DPAD_DOWN, true);
+        ASSERT(h.Engaged());
+        GamepadMenuHold::Out o = h.Tick(GP_DPAD_UP, true);
+        ASSERT(o.suppress);
+        ASSERT_INT_EQ(o.pressVk, 'W');
+        o = h.Tick(GP_DPAD_UP, true);
+        ASSERT_INT_EQ(o.releaseVk, 'W');
+        ASSERT_INT_EQ(o.pressVk, 0);
+        ASSERT(o.suppress);
+    }
+    // Releasing right after a tap still releases the tapped key
+    {
+        GamepadMenuHold h(10, 40, 8);
+        for (int i = 0; i <= 40; i++) h.Tick(GP_DPAD_LEFT, true);
+        ASSERT_INT_EQ(h.PendingRelease(), 'A');
+        GamepadMenuHold::Out o = h.Tick(0, true);
+        ASSERT_INT_EQ(o.releaseVk, 'A');
+        ASSERT(!o.suppress);
+    }
+}
+
+TEST(gamepad_right_stick_virtual_buttons) {
+    GamepadFrame f;
+    GpApplyRightStick(f, 0.0f, 0.0f);
+    for (int b = GP_RSTICK_UP; b <= GP_RSTICK_RIGHT; b++) ASSERT(!f.down[b]);
+    GpApplyRightStick(f, 0.9f, 0.1f);  ASSERT(f.down[GP_RSTICK_RIGHT]); ASSERT(!f.down[GP_RSTICK_UP]);
+    GpApplyRightStick(f, -0.9f, 0.0f); ASSERT(f.down[GP_RSTICK_LEFT]);  ASSERT(!f.down[GP_RSTICK_RIGHT]);
+    GpApplyRightStick(f, 0.2f, -0.8f); ASSERT(f.down[GP_RSTICK_UP]);
+    GpApplyRightStick(f, 0.0f, 0.95f); ASSERT(f.down[GP_RSTICK_DOWN]);
+    GpApplyRightStick(f, 0.7f, 0.75f); ASSERT(f.down[GP_RSTICK_DOWN]); ASSERT(!f.down[GP_RSTICK_RIGHT]); // one direction only
+    GpApplyRightStick(f, 0.5f, 0.0f);  ASSERT(!f.down[GP_RSTICK_RIGHT]);  // below the threshold
+    ASSERT(!f.down[GP_DPAD_RIGHT]);                                        // never touches the D-pad
+    ASSERT_INT_EQ(GpFrameDirection(f), 0);                                 // and never counts as walking / menu direction
+    // A right-stick push is a fresh "press" for hotkeys, and the pad is not idle while it is pushed
+    GamepadEdges e;
+    GamepadFrame a; a.connected = true; GpApplyRightStick(a, 1.0f, 0.0f);
+    e.Update(a);
+    ASSERT(e.Pressed(GP_RSTICK_RIGHT));
+    e.Update(a);
+    ASSERT(!e.Pressed(GP_RSTICK_RIGHT));
+    ASSERT(!GpFrameIdle(a));
+    // Names and INI tokens
+    SetModLanguageByCode("en");
+    ASSERT_STR_EQ(GpButtonSpokenName(GP_RSTICK_UP, GP_STYLE_PLAYSTATION).c_str(), "Right stick up");
+    GamepadBinding g;
+    ASSERT(ParseGamepadBinding("RStickLeft", g)); ASSERT_INT_EQ(g.button, GP_RSTICK_LEFT); ASSERT(!g.mod);
+    ASSERT(ParseGamepadBinding("LT+RStickDown", g)); ASSERT_INT_EQ(g.button, GP_RSTICK_DOWN); ASSERT(g.mod);
+}
+
 int main() {
     printf("=== Siralim Ultimate Accessibility Proxy Tests ===\n\n");
 
@@ -4967,6 +5484,21 @@ int main() {
     RUN_TEST(astar_require_exact_goal_rejects_blocked_stand_spot);
     RUN_TEST(astar_exact_bbox_surrounded_by_decorations_returns_empty);
     RUN_TEST(path_blocked_i18n_all_languages);
+
+    printf("\n[Controller Support (all controller families)]\n");
+    RUN_TEST(gamepad_style_detection_all_controller_families);
+    RUN_TEST(gamepad_button_names_follow_controller_family);
+    RUN_TEST(gamepad_gm_constants_and_game_button_rules);
+    RUN_TEST(gamepad_binding_ini_tokens_roundtrip_and_aliases);
+    RUN_TEST(gamepad_default_bindings_valid_unique_and_free_of_game_buttons);
+    RUN_TEST(gamepad_matching_requires_exact_modifier_state);
+    RUN_TEST(gamepad_rebinding_conflicts_swaps_and_rejects);
+    RUN_TEST(gamepad_config_ini_roundtrip_and_old_config_compat);
+    RUN_TEST(gamepad_frame_direction_edges_and_repeat);
+    RUN_TEST(gamepad_game_suppression_is_sticky_until_released);
+    RUN_TEST(gamepad_help_text_and_i18n_placeholders);
+    RUN_TEST(gamepad_menu_hold_paces_held_directions_only_in_menus);
+    RUN_TEST(gamepad_right_stick_virtual_buttons);
 
     printf("\n=== Results: %d/%d passed", g_testsPassed, g_testsRun);
     if (g_testsFailed > 0) {

@@ -1031,6 +1031,12 @@ static bool FormatBattleFloatingText(const char* rawText, char* out, int outSize
     return true;
 }
 
+// Set (to a deadline in GetTickCount64 ms) by a fresh controller press. With a keyboard, NVDA cancels its
+// own speech on every key press, so the next menu item always starts at once. A controller press is not a
+// keystroke (the mod delivers the game's simulated keys as window messages), so the mod does the same:
+// the first message after a controller press interrupts whatever is still being spoken.
+static ULONGLONG g_speechInterruptUntilMs = 0;
+
 static void SpeakText(const char* text, bool interrupt = true) {
     if (!text || !text[0]) return;
 
@@ -1052,6 +1058,10 @@ static void SpeakText(const char* text, bool interrupt = true) {
     static char utf8[sizeof(cleaned) * 3];
     if (MultiByteToWideChar(CP_UTF8, 0, cleaned, -1, wide, (int)(sizeof(wide) / sizeof(wide[0]))) <= 0) return;
     if (WideCharToMultiByte(CP_UTF8, 0, wide, -1, utf8, (int)sizeof(utf8), NULL, NULL) <= 0) return;
+    if (g_speechInterruptUntilMs) {
+        if (!interrupt && GetTickCount64() <= g_speechInterruptUntilMs) interrupt = true;
+        g_speechInterruptUntilMs = 0;   // only the first message after the press
+    }
     g_speech->Say(utf8, interrupt);
 }
 
@@ -1515,6 +1525,15 @@ static GM_BuiltinFunc g_fn_instance_position = NULL;
 static GM_BuiltinFunc g_fn_place_free = NULL;
 static GM_BuiltinFunc g_fn_io_clear = NULL;
 static GM_BuiltinFunc g_fn_window_handle = NULL;
+// Controller support (offsets from tools/yyc_disasm builtins.pkl, same table as io_clear above)
+static GM_BuiltinFunc g_fn_gamepad_get_device_count = NULL; // exe + 0x7aac510
+static GM_BuiltinFunc g_fn_gamepad_is_connected     = NULL; // exe + 0x7aac190
+static GM_BuiltinFunc g_fn_gamepad_button_check     = NULL; // exe + 0x7aabf10
+static GM_BuiltinFunc g_fn_gamepad_axis_value       = NULL; // exe + 0x7aabe90
+static GM_BuiltinFunc g_fn_gamepad_get_description  = NULL; // exe + 0x7aac4b0
+static GM_BuiltinFunc g_fn_keyboard_check           = NULL; // exe + 0x790fe10
+static GM_BuiltinFunc g_fn_keyboard_key_release     = NULL; // exe + 0x7a83f90
+static GM_BuiltinFunc g_fn_keyboard_key_press       = NULL; // exe + 0x7a83f40
 
 // Compiled YYC script & context helpers (verified from obj_artifactbox_Draw_64 in SiralimUltimate.exe)
 typedef RValue* (__cdecl *YYGML_ScriptFn)(CInstance* self, CInstance* other, RValue& result, int argc, RValue** argv);
@@ -2016,6 +2035,43 @@ static bool g_playerPosValid = false;
 static bool g_keyPrev[256] = {};
 static int g_keyLastFrame[256] = {};  // frame when key was last accepted
 #define KEY_DEBOUNCE_FRAMES 10
+
+// Main game thread id, set every frame in PROBE_ACTIVE (GameMaker builtins are only safe there).
+static DWORD g_inputMainThreadId = 0;
+
+// GameMaker's own key state (keyboard_check). Unlike GetAsyncKeyState it also sees the keys the game
+// SIMULATES for a controller: obj_resolution turns the D-pad / sticks into W A S D and the face buttons
+// into E Q F via keyboard_key_press, so this is how the mod notices controller navigation.
+static bool GmKeyboardCheck(int vk) {
+    if (!g_fn_keyboard_check || !g_savedSelf || vk <= 0 || vk > 255) return false;
+    if (g_inputMainThreadId == 0 || GetCurrentThreadId() != g_inputMainThreadId) return false;
+    RValue arg; MakeRealRValue(&arg, (double)vk);
+    RValue r; memset(&r, 0, sizeof(r));
+    g_fn_keyboard_check(r, g_savedSelf, g_savedOther, 1, &arg);
+    int k = r.kind & 0x1F;
+    if (k != KIND_REAL && k != KIND_BOOL && k != KIND_INT32 && k != KIND_INT64) return false;
+    return RValueToDouble(r) >= 0.5;
+}
+
+// Controller directions (D-pad or left stick) for the mod's own screens, set every frame by PollGamepad.
+// Index 0 up, 1 down, 2 left, 3 right. Cleared while the LT mod layer or Mod Settings owns the pad.
+static bool g_padNavHeld[4] = { false, false, false, false };
+// A controller is connected right now (set by PollGamepad) and its button-name style (GpStyle).
+static bool g_padPresent = false;
+static int  g_padPresentStyle = 0;
+
+// "Is this key held?" for the mod's own navigation polling: the physical keyboard, the game's key state
+// (controller input the game mapped to keys), or the controller direction itself. The last one matters on
+// screens where the game does not run its controller mapper (e.g. the start-up controls info screen).
+static bool KeyDownAny(int vk) {
+    if (vk <= 0 || vk > 255) return false;
+    if (GetAsyncKeyState(vk) & 0x8000) return true;
+    if ((vk == VK_UP    || vk == 'W') && g_padNavHeld[0]) return true;
+    if ((vk == VK_DOWN  || vk == 'S') && g_padNavHeld[1]) return true;
+    if ((vk == VK_LEFT  || vk == 'A') && g_padNavHeld[2]) return true;
+    if ((vk == VK_RIGHT || vk == 'D') && g_padNavHeld[3]) return true;
+    return GmKeyboardCheck(vk);
+}
 
 // Runtime caches for {PLAYERNAME}, {CASTLENAME}, {REALMGODNAME} placeholder substitution
 static char g_playerName[64] = "";
@@ -6646,18 +6702,18 @@ static void SpellBookSync(bool immediate) {
         if (immediate) {
             g_sbRawSel = 1;
             g_sbSyncedSel = 1;
-            g_sbPrevNavDown = ((GetAsyncKeyState(VK_UP) & 0x8000) || (GetAsyncKeyState(VK_DOWN) & 0x8000) ||
-                               (GetAsyncKeyState(VK_LEFT) & 0x8000) || (GetAsyncKeyState(VK_RIGHT) & 0x8000) ||
-                               (GetAsyncKeyState('W') & 0x8000) || (GetAsyncKeyState('S') & 0x8000) ||
-                               (GetAsyncKeyState('A') & 0x8000) || (GetAsyncKeyState('D') & 0x8000));
+            g_sbPrevNavDown = ((KeyDownAny(VK_UP)) || (KeyDownAny(VK_DOWN)) ||
+                               (KeyDownAny(VK_LEFT)) || (KeyDownAny(VK_RIGHT)) ||
+                               (KeyDownAny('W')) || (KeyDownAny('S')) ||
+                               (KeyDownAny('A')) || (KeyDownAny('D')));
             g_navigator->SyncToStructural(graph::ControlId::Structural("sbook:1"));
             return;
         }
         // Single-spell creature: re-read the spell whenever the user presses an arrow / WASD key
-        bool navDown = ((GetAsyncKeyState(VK_UP) & 0x8000) || (GetAsyncKeyState(VK_DOWN) & 0x8000) ||
-                        (GetAsyncKeyState(VK_LEFT) & 0x8000) || (GetAsyncKeyState(VK_RIGHT) & 0x8000) ||
-                        (GetAsyncKeyState('W') & 0x8000) || (GetAsyncKeyState('S') & 0x8000) ||
-                        (GetAsyncKeyState('A') & 0x8000) || (GetAsyncKeyState('D') & 0x8000));
+        bool navDown = ((KeyDownAny(VK_UP)) || (KeyDownAny(VK_DOWN)) ||
+                        (KeyDownAny(VK_LEFT)) || (KeyDownAny(VK_RIGHT)) ||
+                        (KeyDownAny('W')) || (KeyDownAny('S')) ||
+                        (KeyDownAny('A')) || (KeyDownAny('D')));
         if (navDown && !g_sbPrevNavDown) {
             std::string cur = SpellBookReadout(instId);
             if (!cur.empty()) SpeakText(cur.c_str(), true);
@@ -6816,12 +6872,12 @@ static void HistorySync(bool immediate) {
 
     // Poll Up/Down/Left/Right + W/S/A/D + PgUp/PgDn/Home/End with edge + smooth hold-repeat
     int curKey = 0;
-    if      ((GetAsyncKeyState(VK_UP) & 0x8000)    || (GetAsyncKeyState('W') & 0x8000)) curKey = 1;
-    else if ((GetAsyncKeyState(VK_DOWN) & 0x8000)  || (GetAsyncKeyState('S') & 0x8000)) curKey = 2;
-    else if ((GetAsyncKeyState(VK_LEFT) & 0x8000)  || (GetAsyncKeyState('A') & 0x8000) || (GetAsyncKeyState(VK_PRIOR) & 0x8000)) curKey = 3;
-    else if ((GetAsyncKeyState(VK_RIGHT) & 0x8000) || (GetAsyncKeyState('D') & 0x8000) || (GetAsyncKeyState(VK_NEXT) & 0x8000))  curKey = 4;
-    else if (GetAsyncKeyState(VK_HOME) & 0x8000) curKey = 5;
-    else if (GetAsyncKeyState(VK_END) & 0x8000)  curKey = 6;
+    if      ((KeyDownAny(VK_UP))    || (KeyDownAny('W'))) curKey = 1;
+    else if ((KeyDownAny(VK_DOWN))  || (KeyDownAny('S'))) curKey = 2;
+    else if ((KeyDownAny(VK_LEFT))  || (KeyDownAny('A')) || (KeyDownAny(VK_PRIOR))) curKey = 3;
+    else if ((KeyDownAny(VK_RIGHT)) || (KeyDownAny('D')) || (KeyDownAny(VK_NEXT)))  curKey = 4;
+    else if (KeyDownAny(VK_HOME)) curKey = 5;
+    else if (KeyDownAny(VK_END))  curKey = 6;
 
     bool fire = false;
     if (curKey == 0) {
@@ -7397,8 +7453,8 @@ static void InspectSync(bool immediate) {
         g_inspSyncedPage  = livePage;
         g_inspSettle      = 0;
         g_inspPendingSync = false;
-        g_inspPrevLRDown  = ((GetAsyncKeyState(VK_LEFT) & 0x8000) || (GetAsyncKeyState(VK_RIGHT) & 0x8000) ||
-                             (GetAsyncKeyState('A') & 0x8000) || (GetAsyncKeyState('D') & 0x8000));
+        g_inspPrevLRDown  = ((KeyDownAny(VK_LEFT)) || (KeyDownAny(VK_RIGHT)) ||
+                             (KeyDownAny('A')) || (KeyDownAny('D')));
         g_navigator->SyncToStructural(graph::ControlId::Structural(
             "insp:" + std::to_string((long long)liveCrit) + ":" + std::to_string(livePage)));
         return;
@@ -7429,8 +7485,8 @@ static void InspectSync(bool immediate) {
 
     // Single-page creature: re-read the page if user presses Left/Right so it isn't silent
     if (pages <= 1) {
-        bool lrDown = ((GetAsyncKeyState(VK_LEFT) & 0x8000) || (GetAsyncKeyState(VK_RIGHT) & 0x8000) ||
-                       (GetAsyncKeyState('A') & 0x8000) || (GetAsyncKeyState('D') & 0x8000));
+        bool lrDown = ((KeyDownAny(VK_LEFT)) || (KeyDownAny(VK_RIGHT)) ||
+                       (KeyDownAny('A')) || (KeyDownAny('D')));
         if (lrDown && !g_inspPrevLRDown) {
             std::string cur = InspectPageContent(instId, liveCrit, livePage, pages);
             if (!cur.empty()) SpeakText(cur.c_str(), true);
@@ -7801,10 +7857,10 @@ static void TutorialBuild(graph::GraphBuilder& b) {
 }
 
 static int PollTutorialKey() {
-    if      ((GetAsyncKeyState(VK_UP) & 0x8000)    || (GetAsyncKeyState('W') & 0x8000)) return 1;
-    else if ((GetAsyncKeyState(VK_DOWN) & 0x8000)  || (GetAsyncKeyState('S') & 0x8000)) return 2;
-    else if ((GetAsyncKeyState(VK_HOME) & 0x8000)  || (GetAsyncKeyState(VK_LEFT) & 0x8000) || (GetAsyncKeyState('A') & 0x8000)) return 3;
-    else if ((GetAsyncKeyState(VK_SPACE) & 0x8000) || (GetAsyncKeyState(VK_RIGHT) & 0x8000) || (GetAsyncKeyState('D') & 0x8000)) return 4;
+    if      ((KeyDownAny(VK_UP))    || (KeyDownAny('W'))) return 1;
+    else if ((KeyDownAny(VK_DOWN))  || (KeyDownAny('S'))) return 2;
+    else if ((KeyDownAny(VK_HOME))  || (KeyDownAny(VK_LEFT)) || (KeyDownAny('A'))) return 3;
+    else if ((KeyDownAny(VK_SPACE)) || (KeyDownAny(VK_RIGHT)) || (KeyDownAny('D'))) return 4;
     return 0;
 }
 
@@ -8051,11 +8107,11 @@ static void AchieveMenuBuild(graph::GraphBuilder& b) {
 
 // 1 = up, 2 = down, 3 = re-read, 4 = home, 5 = end
 static int PollAchieveMenuKey() {
-    if      ((GetAsyncKeyState(VK_UP) & 0x8000)    || (GetAsyncKeyState('W') & 0x8000)) return 1;
-    else if ((GetAsyncKeyState(VK_DOWN) & 0x8000)  || (GetAsyncKeyState('S') & 0x8000)) return 2;
-    else if (GetAsyncKeyState(VK_SPACE) & 0x8000) return 3;
-    else if (GetAsyncKeyState(VK_HOME) & 0x8000)  return 4;
-    else if (GetAsyncKeyState(VK_END) & 0x8000)   return 5;
+    if      ((KeyDownAny(VK_UP))    || (KeyDownAny('W'))) return 1;
+    else if ((KeyDownAny(VK_DOWN))  || (KeyDownAny('S'))) return 2;
+    else if (KeyDownAny(VK_SPACE)) return 3;
+    else if (KeyDownAny(VK_HOME))  return 4;
+    else if (KeyDownAny(VK_END))   return 5;
     return 0;
 }
 
@@ -9150,13 +9206,13 @@ static double VictoryInstId() {
 }
 
 static int PollVictoryKey() {
-    bool up = ((GetAsyncKeyState(VK_UP) & 0x8000) != 0) || ((GetAsyncKeyState('W') & 0x8000) != 0);
-    bool dn = ((GetAsyncKeyState(VK_DOWN) & 0x8000) != 0) || ((GetAsyncKeyState('S') & 0x8000) != 0);
+    bool up = ((KeyDownAny(VK_UP)) != 0) || ((KeyDownAny('W')) != 0);
+    bool dn = ((KeyDownAny(VK_DOWN)) != 0) || ((KeyDownAny('S')) != 0);
     if (!up && !dn && g_fn_variable_global_get) {
         int vkW = (int)ReadGlobalReal("mapW", 0.0);
         int vkS = (int)ReadGlobalReal("mapS", 0.0);
-        if (vkW >= 8 && vkW <= 254 && (GetAsyncKeyState(vkW) & 0x8000) != 0) up = true;
-        if (vkS >= 8 && vkS <= 254 && (GetAsyncKeyState(vkS) & 0x8000) != 0) dn = true;
+        if (vkW >= 8 && vkW <= 254 && (KeyDownAny(vkW)) != 0) up = true;
+        if (vkS >= 8 && vkS <= 254 && (KeyDownAny(vkS)) != 0) dn = true;
     }
     if (up) return 1;
     if (dn) return 2;
@@ -9819,6 +9875,12 @@ static void SplashBuild(graph::GraphBuilder& b) {
     b.SuppressChildPositions();
     std::string raw = ReadSplashLczCleaned();
     std::string readyText = FormatSplashReadySummary(raw);
+    if (g_padPresent && !readyText.empty()) {
+        // Tell controller players which buttons the welcome screen uses (A continues, D-pad down reads).
+        GpStyle st = (GpStyle)g_padPresentStyle;
+        readyText += " " + TrFmt(MSTR_GP_SPLASH_HINT, GpButtonSpokenName(GP_FACE1, st),
+                                 GpButtonSpokenName(GP_DPAD_DOWN, st));
+    }
     std::string fullText  = FormatSplashFullControls(raw);
 
     {
@@ -16962,6 +17024,7 @@ struct ModMenuKeyEvent {
     bool shift;
     bool alt;
     bool isRepeat;
+    bool fromPad = false;   // synthesized from the controller (D-pad / A / B / X)
 };
 
 static HWND                    g_gameHwnd = NULL;
@@ -16977,7 +17040,8 @@ static std::vector<ModMenuKeyEvent> g_hotkeyQueue;
 // Menu cursor & modal sub-states (main thread only)
 static const int MODMENU_ITEM_BEACON_VOL  = 0;
 static const int MODMENU_ITEM_BEACON_MODE = 1;
-static const int MODMENU_ITEM_FIRST_KEY   = 2;
+static const int MODMENU_ITEM_CONTROLLER  = 2;
+static const int MODMENU_ITEM_FIRST_KEY   = 3;
 static const int MODMENU_ITEM_RESET_ALL   = MODMENU_ITEM_FIRST_KEY + MOD_ACT_COUNT;
 static const int MODMENU_ITEM_CLOSE       = MODMENU_ITEM_RESET_ALL + 1;
 static const int MODMENU_ITEM_COUNT       = MODMENU_ITEM_CLOSE + 1;
@@ -16988,8 +17052,423 @@ static ModAction g_modMenuCaptureAction = MOD_ACT_MENU;
 static bool      g_modMenuResetConfirm  = false;
 static nav::Screen g_modMenuScreen;
 
+// ============================================================
+// Controller (gamepad) support — see gamepad.h for how the game itself uses the pad.
+// The pad is read through the game's own GameMaker gamepad functions every frame (main thread),
+// so every controller the game supports works with the mod too.
+// ============================================================
+static GamepadEdges       g_padEdges;
+static GamepadNavRepeater g_padMenuRepeat;
+static GpStyle     g_padStyle           = GP_STYLE_XBOX;
+static bool        g_padConnected       = false; // debounced (announced) connection state
+static bool        g_padRawConnected    = false;
+static int         g_padRawSinceFrame   = 0;
+static bool        g_padEverConnected   = false; // a controller was seen this session
+static bool        g_padSuppressing     = false; // we set global.disable_gamepads = 1
+static bool        g_padGameDisabled    = false; // the player turned "Gamepad Support" off in the game
+static bool        g_padMenuWaitRelease = false; // Mod Settings ignores the pad until it is released
+static bool        g_padMarkerChecked   = false;
+static bool        g_padHoldSuppressFlag = false; // mirrors g_padHoldSuppress for UpdatePadSuppression
+static bool        g_modMenuCaptureFromPad = false;
+static std::vector<int> g_padSlots;              // connected GameMaker gamepad slots
+static int         g_padSlotsFrame      = -100000;
+static std::string g_padDescription;
+
+static bool PadFunctionsReady() {
+    return g_fn_gamepad_get_device_count && g_fn_gamepad_is_connected &&
+           g_fn_gamepad_button_check && g_fn_gamepad_axis_value && g_savedSelf;
+}
+
+static double PadCallReal(GM_BuiltinFunc fn, int argc, double a = 0.0, double b = 0.0) {
+    if (!fn || !g_savedSelf) return 0.0;
+    RValue args[2];
+    MakeRealRValue(&args[0], a);
+    MakeRealRValue(&args[1], b);
+    RValue r; memset(&r, 0, sizeof(r));
+    fn(r, g_savedSelf, g_savedOther, argc, args);
+    int k = r.kind & 0x1F;
+    if (k == KIND_REAL || k == KIND_BOOL || k == KIND_INT32 || k == KIND_INT64) return RValueToDouble(r);
+    if (g_fn_free_rvalue && (k == KIND_STRING || k == KIND_ARRAY || k == 6)) g_fn_free_rvalue(&r);
+    return 0.0;
+}
+
+static std::string PadDescription(int slot) {
+    if (!g_fn_gamepad_get_description || !g_savedSelf) return std::string();
+    RValue arg; MakeRealRValue(&arg, (double)slot);
+    RValue r; memset(&r, 0, sizeof(r));
+    g_fn_gamepad_get_description(r, g_savedSelf, g_savedOther, 1, &arg);
+    std::string out;
+    const char* s = RValueToString(r);
+    if (s) out = s;
+    int k = r.kind & 0x1F;
+    if (g_fn_free_rvalue && (k == KIND_STRING || k == KIND_ARRAY || k == 6)) g_fn_free_rvalue(&r);
+    return out;
+}
+
+// Marker file that exists only while the mod overrides global.disable_gamepads. If the game ever
+// saved its config during that short window (or crashed), the next start finds the marker and turns
+// the game's controller support back on, so the player's controller can never stay disabled.
+static const char* PadMarkerPath() {
+    static char path[MAX_PATH] = "";
+    if (!path[0]) {
+        GetModuleFileNameA(NULL, path, MAX_PATH);
+        char* lastSlash = strrchr(path, '\\');
+        if (lastSlash) strcpy(lastSlash + 1, "siralim_access_controller.lock");
+    }
+    return path;
+}
+
+static void SetGameDisableGamepadsGlobal(double value) {
+    if (!g_fn_variable_global_set || !g_savedSelf) return;
+    RefString ref;
+    RValue args[2];
+    MakeStringRValue(&args[0], &ref, "disable_gamepads");
+    MakeRealRValue(&args[1], value);
+    RValue r; memset(&r, 0, sizeof(r));
+    g_fn_variable_global_set(r, g_savedSelf, g_savedOther, 2, args);
+}
+
+// Make the game ignore (or listen to) the controller. While ignoring, the game's gamepad->keyboard
+// mapper in obj_resolution is skipped, so mod combinations and Mod Settings navigation never reach it.
+static void SetGameIgnoresPad(bool ignore) {
+    SetGameDisableGamepadsGlobal(ignore ? 1.0 : 0.0);
+    if (ignore) {
+        // Release the keys the mapper may be holding (a direction held right now would otherwise
+        // keep the player walking until the controller is handed back).
+        if (g_fn_keyboard_key_release && g_savedSelf) {
+            for (int vk : kGpMappedGameKeys) {
+                RValue a; MakeRealRValue(&a, (double)vk);
+                RValue rr; memset(&rr, 0, sizeof(rr));
+                g_fn_keyboard_key_release(rr, g_savedSelf, g_savedOther, 1, &a);
+            }
+        }
+        FILE* f = fopen(PadMarkerPath(), "wb");
+        if (f) { fputs("disable_gamepads overridden by the accessibility mod\n", f); fclose(f); }
+    } else {
+        DeleteFileA(PadMarkerPath());
+    }
+}
+
+// The game walks with the right stick too (obj_resolution reads gp_axisrh / gp_axisrv). The mod uses the
+// right stick for its own controls, so while controller support is on, the game's reads of those two
+// axes return 0. The mod's own reads pass through (g_padAxisBypass). Same unhook-call-rehook pattern as
+// the steam_update hook; only ever called on the main thread.
+static InlineHook g_hookAxisValue = {};
+static bool       g_padAxisHookInstalled = false;
+static bool       g_padAxisBypass = false;
+
+static void __cdecl Hooked_gamepad_axis_value(RValue& result, CInstance* self, CInstance* other, int argc, RValue* args) {
+    if (!g_padAxisBypass && g_modConfig.controllerEnabled && argc >= 2 && args) {
+        double axis = RValueToDouble(args[1]);
+        if (axis == (double)GM_GP_AXIS_RH || axis == (double)GM_GP_AXIS_RV) {
+            MakeRealRValue(&result, 0.0);
+            return;
+        }
+    }
+    g_hookAxisValue.Remove();
+    ((GM_BuiltinFunc)g_hookAxisValue.target)(result, self, other, argc, args);
+    g_hookAxisValue.Reinstall();
+}
+
+static void EnsureAxisHook() {
+    if (g_padAxisHookInstalled || !g_fn_gamepad_axis_value) return;
+    g_hookAxisValue.Install((BYTE*)g_fn_gamepad_axis_value, (void*)Hooked_gamepad_axis_value);
+    g_padAxisHookInstalled = true;
+    LogMsg("Controller: right stick hidden from the game (gamepad_axis_value hook at %p)", (void*)g_fn_gamepad_axis_value);
+}
+
+static void RemoveAxisHook() {
+    if (!g_padAxisHookInstalled) return;
+    g_hookAxisValue.Remove();
+    g_padAxisHookInstalled = false;
+}
+
+// Read an axis for the mod itself (never filtered by the hook above).
+static float PadReadAxis(int slot, int axis) {
+    bool prev = g_padAxisBypass;
+    g_padAxisBypass = true;
+    float v = (float)PadCallReal(g_fn_gamepad_axis_value, 2, (double)slot, (double)axis);
+    g_padAxisBypass = prev;
+    return v;
+}
+
+// ------------------------------------------------------------------------------------------------
+// The game turns controller input into keys with keyboard_key_press / keyboard_key_release, and the
+// GameMaker runner implements those with the Windows keybd_event() call (verified: exe+0x7a83f6b).
+// keybd_event creates a REAL system keystroke, so the screen reader hears "typing" every frame while
+// a D-pad direction is held and cuts its own speech off immediately: controller navigation was silent.
+// We patch the game's import of keybd_event and deliver the same key as a window message straight to
+// the game window instead. The game sees exactly the same WM_KEYDOWN / WM_KEYUP (it always received
+// these keys through its window), but no system keystroke exists, so NVDA is never interrupted.
+typedef void (WINAPI *KeybdEventFn)(BYTE, BYTE, DWORD, ULONG_PTR);
+static KeybdEventFn g_origKeybdEvent   = NULL;
+static void**       g_keybdEventIatSlot = NULL;
+static bool         g_keybdEventPatchTried = false;
+static bool         g_keybdSimDown[256] = {};
+
+static void WINAPI Hooked_keybd_event(BYTE vk, BYTE scan, DWORD flags, ULONG_PTR extra) {
+    HWND h = g_gameHwnd;
+    if (!h || !IsWindow(h)) {
+        if (g_origKeybdEvent) g_origKeybdEvent(vk, scan, flags, extra);
+        return;
+    }
+    LPARAM lp = 1 | ((LPARAM)scan << 16);
+    if (flags & KEYEVENTF_EXTENDEDKEY) lp |= (LPARAM)1 << 24;
+    if (flags & KEYEVENTF_KEYUP) {
+        lp |= ((LPARAM)1 << 30) | ((LPARAM)1 << 31);
+        g_keybdSimDown[vk] = false;
+        PostMessageW(h, WM_KEYUP, (WPARAM)vk, lp);
+    } else {
+        if (g_keybdSimDown[vk]) lp |= (LPARAM)1 << 30;   // auto-repeat, like a held key
+        g_keybdSimDown[vk] = true;
+        PostMessageW(h, WM_KEYDOWN, (WPARAM)vk, lp);
+    }
+}
+
+static void EnsureKeybdEventPatch() {
+    if (g_keybdEventPatchTried) return;
+    g_keybdEventPatchTried = true;
+    HMODULE exe = GetModuleHandleA(NULL);
+    BYTE* base = (BYTE*)exe;
+    IMAGE_DOS_HEADER* dos = (IMAGE_DOS_HEADER*)base;
+    IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(base + dos->e_lfanew);
+    IMAGE_DATA_DIRECTORY dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (!dir.VirtualAddress) { LogMsg("Controller: no import table, keybd_event not patched"); return; }
+    FARPROC target = GetProcAddress(GetModuleHandleA("user32.dll"), "keybd_event");
+    for (IMAGE_IMPORT_DESCRIPTOR* d = (IMAGE_IMPORT_DESCRIPTOR*)(base + dir.VirtualAddress); d->Name; ++d) {
+        const char* dll = (const char*)(base + d->Name);
+        if (_stricmp(dll, "user32.dll") != 0) continue;
+        IMAGE_THUNK_DATA* nameThunk = (IMAGE_THUNK_DATA*)(base + (d->OriginalFirstThunk ? d->OriginalFirstThunk : d->FirstThunk));
+        IMAGE_THUNK_DATA* addrThunk = (IMAGE_THUNK_DATA*)(base + d->FirstThunk);
+        for (; nameThunk->u1.AddressOfData; ++nameThunk, ++addrThunk) {
+            bool match = false;
+            if (!(nameThunk->u1.Ordinal & IMAGE_ORDINAL_FLAG)) {
+                IMAGE_IMPORT_BY_NAME* ibn = (IMAGE_IMPORT_BY_NAME*)(base + nameThunk->u1.AddressOfData);
+                match = strcmp((const char*)ibn->Name, "keybd_event") == 0;
+            }
+            if (!match && target && (FARPROC)addrThunk->u1.Function == target) match = true;
+            if (!match) continue;
+            void** slot = (void**)&addrThunk->u1.Function;
+            DWORD old;
+            if (VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old)) {
+                g_origKeybdEvent = (KeybdEventFn)*slot;
+                *slot = (void*)Hooked_keybd_event;
+                VirtualProtect(slot, sizeof(void*), old, &old);
+                g_keybdEventIatSlot = slot;
+                LogMsg("Controller: game key simulation now uses window messages (keybd_event import patched)");
+            }
+            return;
+        }
+    }
+    LogMsg("Controller: keybd_event import not found, game key simulation left unchanged");
+}
+
+static void RemoveKeybdEventPatch() {
+    if (!g_keybdEventIatSlot || !g_origKeybdEvent) return;
+    DWORD old;
+    if (VirtualProtect(g_keybdEventIatSlot, sizeof(void*), PAGE_READWRITE, &old)) {
+        *g_keybdEventIatSlot = (void*)g_origKeybdEvent;
+        VirtualProtect(g_keybdEventIatSlot, sizeof(void*), old, &old);
+    }
+    g_keybdEventIatSlot = NULL;
+}
+
+static void PollGamepad() {
+    GamepadFrame f;
+    if (g_gameHwnd) EnsureKeybdEventPatch();
+    if (!PadFunctionsReady()) { g_padEdges.Update(f); return; }
+    EnsureAxisHook();
+
+    if (!g_padMarkerChecked && g_fn_variable_global_get && GlobalExists("disable_gamepads")) {
+        g_padMarkerChecked = true;
+        DWORD attr = GetFileAttributesA(PadMarkerPath());
+        if (attr != INVALID_FILE_ATTRIBUTES) {
+            if (ReadGlobalReal("disable_gamepads", 0.0) >= 0.5) {
+                SetGameDisableGamepadsGlobal(0.0);
+                LogMsg("Controller: restored game Gamepad Support left disabled by an interrupted mod session");
+            }
+            DeleteFileA(PadMarkerPath());
+        }
+    }
+
+    // The player's own "Gamepad Support" option (only meaningful while we are not overriding it).
+    if (!g_padSuppressing && (g_frameCount % 30 == 0 || g_padSlotsFrame < 0)) {
+        g_padGameDisabled = ReadGlobalReal("disable_gamepads", 0.0) >= 0.5;
+    }
+
+    // Refresh the list of connected slots twice a second.
+    if (g_frameCount - g_padSlotsFrame >= 30) {
+        g_padSlotsFrame = g_frameCount;
+        int n = (int)PadCallReal(g_fn_gamepad_get_device_count, 0);
+        if (n < 0) n = 0;
+        if (n > 16) n = 16;
+        std::vector<int> slots;
+        for (int i = 0; i < n; ++i) {
+            if (PadCallReal(g_fn_gamepad_is_connected, 1, (double)i) >= 0.5) slots.push_back(i);
+        }
+        if (slots != g_padSlots) {
+            g_padSlots = slots;
+            if (!slots.empty()) {
+                g_padDescription = PadDescription(slots[0]);
+                g_padStyle = DetectGamepadStyle(g_padDescription);
+            }
+            g_padPresent = !slots.empty();
+            g_padPresentStyle = (int)g_padStyle;
+            LogMsg("Controller: %d connected (first slot %d, \"%s\", style %s)", (int)slots.size(),
+                   slots.empty() ? -1 : slots[0], g_padDescription.c_str(), GpStyleName(g_padStyle));
+        }
+    }
+
+    if (!g_padGameDisabled) {
+        float bestMag = 0.0f, bestRMag = 0.0f, rx = 0.0f, ry = 0.0f;
+        for (int slot : g_padSlots) {
+            f.connected = true;
+            for (int b = 0; b < GP_PHYSICAL_BUTTON_COUNT; ++b) {
+                if (PadCallReal(g_fn_gamepad_button_check, 2, (double)slot, (double)GpButtonToGmConstant(b)) >= 0.5) {
+                    f.down[b] = true;
+                }
+            }
+            float lx = PadReadAxis(slot, GM_GP_AXIS_LH);
+            float ly = PadReadAxis(slot, GM_GP_AXIS_LV);
+            float mag = fabsf(lx) > fabsf(ly) ? fabsf(lx) : fabsf(ly);
+            if (mag > bestMag) { bestMag = mag; f.lx = lx; f.ly = ly; }
+            float sx = PadReadAxis(slot, GM_GP_AXIS_RH);
+            float sy = PadReadAxis(slot, GM_GP_AXIS_RV);
+            float rmag = fabsf(sx) > fabsf(sy) ? fabsf(sx) : fabsf(sy);
+            if (rmag > bestRMag) { bestRMag = rmag; rx = sx; ry = sy; }
+        }
+        GpApplyRightStick(f, rx, ry);
+    }
+    g_padEdges.Update(f);
+    {
+        // A fresh press (any button, the right stick, or a new D-pad / left stick direction) acts like a
+        // key press for the screen reader: the next spoken message interrupts the current one.
+        static int s_prevPadDir = 0;
+        int curDir = GpFrameDirection(f);
+        bool fresh = (curDir != 0 && curDir != s_prevPadDir);
+        s_prevPadDir = curDir;
+        for (int b = 0; b < GP_BUTTON_COUNT && !fresh; ++b) if (g_padEdges.Pressed(b)) fresh = true;
+        if (fresh) g_speechInterruptUntilMs = GetTickCount64() + 500;
+    }
+    {
+        // The mod's own reading screens have keyboard-style hold repeat (first repeat after ~22 frames).
+        // A normal controller press is often longer than that, so the direction is reported as a short
+        // PULSE instead: one frame on the press, then one frame per calm repeat (after 40 frames, every 8),
+        // the same pace as GamepadMenuHold. One press = one step on every mod screen.
+        static GamepadNavRepeater s_padNavPulse(40, 8);
+        bool own = f.connected && !f.down[GP_MODIFIER_BUTTON] && !g_modMenuOpen && g_modMenuCloseCooldown == 0;
+        int dir = s_padNavPulse.Tick(own ? GpFrameDirection(f) : 0);
+        g_padNavHeld[0] = (dir == GP_DPAD_UP);
+        g_padNavHeld[1] = (dir == GP_DPAD_DOWN);
+        g_padNavHeld[2] = (dir == GP_DPAD_LEFT);
+        g_padNavHeld[3] = (dir == GP_DPAD_RIGHT);
+    }
+
+    // Debounced connect / disconnect announcements (DirectInput enumeration can flicker briefly).
+    bool raw = f.connected;
+    if (raw != g_padRawConnected) { g_padRawConnected = raw; g_padRawSinceFrame = g_frameCount; }
+    if (raw != g_padConnected && g_frameCount - g_padRawSinceFrame >= 45) {
+        g_padConnected = raw;
+        if (raw) {
+            g_padEverConnected = true;
+            std::string msg = TrFmt(MSTR_GP_CONNECTED, GpStyleName(g_padStyle));
+            SpeakText(msg.c_str(), false);
+        } else {
+            SpeakText(Tr(MSTR_GP_DISCONNECTED), false);
+        }
+    }
+}
+
+static bool ModMenuOpenOrClosing() { return g_modMenuOpen || g_modMenuCloseCooldown > 0; }
+
+static void UpdatePadSuppression() {
+    const GamepadFrame& f = g_padEdges.Current();
+    bool layer = (g_modConfig.controllerEnabled && f.down[GP_MODIFIER_BUTTON]) || g_padHoldSuppressFlag;
+    bool want  = f.connected && GpShouldSuppressGame(ModMenuOpenOrClosing(), layer, g_padSuppressing, f);
+    if (want != g_padSuppressing) {
+        SetGameIgnoresPad(want);
+        g_padSuppressing = want;
+        DebugLog("[PAD] game controller input %s", want ? "paused (mod layer)" : "handed back to the game");
+    }
+}
+
+// Controller hotkeys during gameplay (fresh press of a bound button, LT state must match exactly).
+// --- Held directions in menus (see GamepadMenuHold in gamepad.h) ---
+static GamepadMenuHold g_padMenuHold;
+static bool   g_padHoldSuppress = false;
+static int    g_padHoldDir      = 0;
+static double g_padHoldStartX   = 0.0;
+static double g_padHoldStartY   = 0.0;
+
+static void GmKeyCall(GM_BuiltinFunc fn, int vk) {
+    if (!fn || !g_savedSelf || vk <= 0) return;
+    RValue a; MakeRealRValue(&a, (double)vk);
+    RValue r; memset(&r, 0, sizeof(r));
+    fn(r, g_savedSelf, g_savedOther, 1, &a);
+}
+
+// Directions belong to a menu (not to walking): no walkable player, or a menu / dialog / battle /
+// text box / realm selector is up.
+static bool PadMenuContext() {
+    return !g_playerPosValid || g_inBattle ||
+           (g_screenMgr && g_screenMgr->Top() != nullptr) ||
+           g_activeMenuObjIdx >= 0 || InputWidgetAlive() || g_realmSelActive;
+}
+
+static void UpdatePadMenuHold() {
+    const GamepadFrame& f = g_padEdges.Current();
+    if (!g_modConfig.controllerEnabled || ModMenuOpenOrClosing() || !f.connected ||
+        f.down[GP_MODIFIER_BUTTON] || !g_fn_keyboard_key_press) {
+        if (g_padMenuHold.PendingRelease()) GmKeyCall(g_fn_keyboard_key_release, g_padMenuHold.PendingRelease());
+        g_padMenuHold.Reset();
+        g_padHoldSuppress = false;
+        g_padHoldSuppressFlag = false;
+        g_padHoldDir = 0;
+        return;
+    }
+    int dir = GpFrameDirection(f);
+    if (dir != g_padHoldDir) {
+        g_padHoldDir = dir;
+        g_padHoldStartX = g_playerX;
+        g_padHoldStartY = g_playerY;
+    }
+    // If the player actually moves while the direction is held, this is walking: never take over.
+    bool playerMoved = g_playerPosValid && (g_playerX != g_padHoldStartX || g_playerY != g_padHoldStartY);
+    bool wasEngaged = g_padMenuHold.Engaged();
+    GamepadMenuHold::Out o = g_padMenuHold.Tick(dir, PadMenuContext() && !playerMoved);
+    if (o.releaseVk) GmKeyCall(g_fn_keyboard_key_release, o.releaseVk);
+    if (o.pressVk)   GmKeyCall(g_fn_keyboard_key_press, o.pressVk);
+    g_padHoldSuppress = o.suppress;
+    g_padHoldSuppressFlag = o.suppress;
+    if (!wasEngaged && g_padMenuHold.Engaged()) DebugLog("[PAD] held direction %d in a menu: mod-paced repeat", dir);
+}
+
+static ModAction PollGamepadHotkey() {
+    if (!g_modConfig.controllerEnabled || ModMenuOpenOrClosing()) return MOD_ACT_COUNT;
+    if (!g_padEdges.Current().connected) return MOD_ACT_COUNT;
+    bool modHeld = g_padEdges.Down(GP_MODIFIER_BUTTON);
+    for (int b = 0; b < GP_BUTTON_COUNT; ++b) {
+        if (b == GP_MODIFIER_BUTTON || !g_padEdges.Pressed(b)) continue;
+        ModAction act = g_modConfig.MatchGamepadPressed(b, modHeld);
+        if (act != MOD_ACT_COUNT) {
+            DebugLog("[HOTKEY] pad button=%s mod=%d -> act=%d", GpButtonIniToken(b), modHeld ? 1 : 0, (int)act);
+            return act;
+        }
+    }
+    return MOD_ACT_COUNT;
+}
+
+static std::string ModMenuTitleText() {
+    std::string t = std::string(Tr(MSTR_MODMENU_TITLE)) + ". " + Tr(MSTR_MODMENU_HINT);
+    if (g_padEverConnected) {
+        t += " " + TrFmt(MSTR_GP_MENU_HINT, GpButtonSpokenName(GP_FACE1, g_padStyle),
+                         GpButtonSpokenName(GP_FACE3, g_padStyle), GpButtonSpokenName(GP_FACE2, g_padStyle));
+    }
+    return t;
+}
+
 static void RefreshModMenuTitle() {
-    g_modMenuScreen.ScreenName = std::string(Tr(MSTR_MODMENU_TITLE)) + ". " + Tr(MSTR_MODMENU_HINT);
+    g_modMenuScreen.ScreenName = ModMenuTitleText();
 }
 
 static void CallGameIoClear(CInstance* self, CInstance* other) {
@@ -17120,6 +17599,8 @@ static void OpenModMenu(CInstance* self, CInstance* other) {
     g_modMenuResetConfirm    = false;
     g_modMenuIgnoreVkUntilUp = g_modConfig.keys[MOD_ACT_MENU].vk;
     g_modMenuOpenFrame       = g_frameCount;
+    g_padMenuWaitRelease     = true;   // ignore the controller until the opening combination is released
+    g_padMenuRepeat.Reset();
     g_modMenuOpen            = true;
     RefreshModMenuTitle();
     CallGameIoClear(self, other);
@@ -17150,9 +17631,17 @@ static std::string ModMenuItemLabel(int idx) {
     if (idx == MODMENU_ITEM_BEACON_MODE) {
         return std::string(Tr(MSTR_MODMENU_BEACON_MODE)) + ", " + FormatBeaconModeValue(g_modConfig.beaconMode);
     }
+    if (idx == MODMENU_ITEM_CONTROLLER) {
+        return std::string(Tr(MSTR_MODMENU_GP_ENABLED)) + ", " +
+               Tr(g_modConfig.controllerEnabled ? MSTR_WORD_ON : MSTR_WORD_OFF);
+    }
     if (idx >= MODMENU_ITEM_FIRST_KEY && idx < MODMENU_ITEM_FIRST_KEY + MOD_ACT_COUNT) {
         ModAction act = (ModAction)(idx - MODMENU_ITEM_FIRST_KEY);
-        return std::string(Tr(ModActionNameId(act))) + ", " + FormatKeyBindingSpoken(g_modConfig.keys[act]);
+        std::string label = std::string(Tr(ModActionNameId(act))) + ", " + FormatKeyBindingSpoken(g_modConfig.keys[act]);
+        if (g_padEverConnected) {
+            label += ", " + TrFmt(MSTR_GP_ROW, FormatGamepadBindingSpoken(g_modConfig.pads[act], g_padStyle));
+        }
+        return label;
     }
     if (idx == MODMENU_ITEM_RESET_ALL) {
         return std::string(Tr(MSTR_MODMENU_RESET_ALL));
@@ -17181,7 +17670,7 @@ static void ModMenuSync(bool immediate) {
 }
 
 static void RegisterModMenuScreen(nav::ScreenManager& mgr) {
-    g_modMenuScreen.ScreenName     = std::string(Tr(MSTR_MODMENU_TITLE)) + ". " + Tr(MSTR_MODMENU_HINT);
+    g_modMenuScreen.ScreenName     = ModMenuTitleText();
     g_modMenuScreen.Layer          = 30; // topmost: above tutorials (25) and all game menus
     g_modMenuScreen.KeepStateOnPop = false;
     g_modMenuScreen.IsActive       = []() -> bool { return g_modMenuOpen; };
@@ -17364,6 +17853,18 @@ static void ProcessModMenuKeyEvent(const ModMenuKeyEvent& ev, CInstance* self, C
         return;
     }
 
+    // 4c. Controller support toggle (item 2)
+    if (g_modMenuIndex == MODMENU_ITEM_CONTROLLER) {
+        if (ev.isRepeat) return;
+        if ((ev.vk == VK_LEFT || ev.vk == VK_RIGHT || ev.vk == VK_RETURN || ev.vk == VK_SPACE ||
+             ev.vk == VK_DELETE) && !ev.ctrl && !ev.alt) {
+            g_modConfig.controllerEnabled = (ev.vk == VK_DELETE) ? true : !g_modConfig.controllerEnabled;
+            SaveModConfig();
+            SpeakText(Tr(g_modConfig.controllerEnabled ? MSTR_WORD_ON : MSTR_WORD_OFF), true);
+        }
+        return;
+    }
+
     // 5. Keybinding rows (1..MOD_ACT_COUNT)
     if (g_modMenuIndex >= MODMENU_ITEM_FIRST_KEY && g_modMenuIndex < MODMENU_ITEM_FIRST_KEY + MOD_ACT_COUNT) {
         if (ev.isRepeat) return;
@@ -17371,8 +17872,20 @@ static void ProcessModMenuKeyEvent(const ModMenuKeyEvent& ev, CInstance* self, C
         if ((ev.vk == VK_RETURN || ev.vk == VK_SPACE) && !ev.ctrl && !ev.alt) {
             g_modMenuCapturing = true;
             g_modMenuCaptureAction = act;
-            std::string prompt = TrFmt(MSTR_MODMENU_CAPTURE_PROMPT, Tr(ModActionNameId(act)));
+            g_modMenuCaptureFromPad = ev.fromPad;
+            std::string prompt = ev.fromPad
+                ? TrFmt(MSTR_GP_CAPTURE_PROMPT, Tr(ModActionNameId(act)),
+                        GpButtonSpokenName(GP_MODIFIER_BUTTON, g_padStyle), GpButtonSpokenName(GP_FACE2, g_padStyle))
+                : TrFmt(MSTR_MODMENU_CAPTURE_PROMPT, Tr(ModActionNameId(act)));
             SpeakText(prompt.c_str(), true);
+            return;
+        }
+        if (ev.vk == VK_DELETE && ev.fromPad) {
+            g_modConfig.ResetGamepadBinding(act);
+            SaveModConfig();
+            std::string msg = TrFmt(MSTR_MODMENU_RESET_ONE, Tr(ModActionNameId(act)),
+                                    FormatGamepadBindingSpoken(g_modConfig.pads[act], g_padStyle));
+            SpeakText(msg.c_str(), true);
             return;
         }
         if (ev.vk == VK_DELETE && !ev.ctrl && !ev.alt) {
@@ -17411,6 +17924,90 @@ static void ProcessModMenuKeyEvent(const ModMenuKeyEvent& ev, CInstance* self, C
     }
 }
 
+// Rebinding with the controller: the next fresh button press (with or without LT held) becomes the
+// action's controller binding. Bare B cancels; a bare game button asks for the LT combination.
+static void ProcessModMenuPadCapture() {
+    bool modHeld = g_padEdges.Down(GP_MODIFIER_BUTTON);
+    for (int b = 0; b < GP_BUTTON_COUNT; ++b) {
+        if (b == GP_MODIFIER_BUTTON || !g_padEdges.Pressed(b)) continue;
+        GamepadBinding gb;
+        gb.button = b;
+        gb.mod    = modHeld;
+        if (!modHeld && b == GP_FACE2) {
+            g_modMenuCapturing = false;
+            SpeakText(Tr(MSTR_MODMENU_CANCELLED), true);
+            return;
+        }
+        if (!GpBindingIsValid(gb)) {
+            std::string msg = TrFmt(MSTR_GP_RESERVED, GpButtonSpokenName(b, g_padStyle),
+                                    GpButtonSpokenName(GP_MODIFIER_BUTTON, g_padStyle),
+                                    GpButtonSpokenName(GP_FACE2, g_padStyle));
+            SpeakText(msg.c_str(), true);
+            return;
+        }
+        ModAction act = g_modMenuCaptureAction;
+        g_modMenuCapturing = false;
+        bool swapped = false;
+        int conflict = g_modConfig.SetGamepadBinding(act, gb, &swapped);
+        SaveModConfig();
+        std::string actName = Tr(ModActionNameId(act));
+        std::string btnName = FormatGamepadBindingSpoken(gb, g_padStyle);
+        std::string msg;
+        if (conflict >= 0) {
+            std::string otherName = Tr(ModActionNameId((ModAction)conflict));
+            msg = TrFmt(swapped ? MSTR_MODMENU_BOUND_SWAPPED : MSTR_MODMENU_BOUND_UNBOUND, actName, btnName, otherName);
+        } else {
+            msg = TrFmt(MSTR_MODMENU_BOUND, actName, btnName);
+        }
+        SpeakText(msg.c_str(), true);
+        return;
+    }
+}
+
+// Controller input inside Mod Settings: D-pad / left stick = arrows (with auto-repeat), A = Enter,
+// B = Escape, X = reset (Delete), and the Mod Settings controller binding closes the menu.
+static void ProcessModMenuPad(CInstance* self, CInstance* other) {
+    if (!g_modMenuOpen) return;
+    const GamepadFrame& f = g_padEdges.Current();
+    if (!f.connected) { g_padMenuRepeat.Reset(); return; }
+    if (g_padMenuWaitRelease) {
+        if (GpFrameIdle(f)) {
+            g_padMenuWaitRelease = false;
+            g_padMenuRepeat.Reset();
+        }
+        return;
+    }
+    if (g_modMenuCapturing) {
+        ProcessModMenuPadCapture();
+        g_padMenuRepeat.Latch(GpFrameDirection(f));
+        return;
+    }
+    const GamepadBinding& mb = g_modConfig.pads[MOD_ACT_MENU];
+    if (!mb.IsUnbound() && g_padEdges.Pressed(mb.button) &&
+        mb.mod == g_padEdges.Down(GP_MODIFIER_BUTTON)) {
+        CloseModMenu(self, other);
+        return;
+    }
+    auto send = [&](int vk, bool isRepeat) {
+        ModMenuKeyEvent ev;
+        ev.vk = vk; ev.ctrl = false; ev.shift = false; ev.alt = false;
+        ev.isRepeat = isRepeat;
+        ev.fromPad  = true;
+        ProcessModMenuKeyEvent(ev, self, other);
+    };
+    bool rep = false;
+    int dir = g_padMenuRepeat.Tick(GpFrameDirection(f), &rep);
+    if (dir) {
+        int vk = (dir == GP_DPAD_UP) ? VK_UP : (dir == GP_DPAD_DOWN) ? VK_DOWN
+               : (dir == GP_DPAD_LEFT) ? VK_LEFT : VK_RIGHT;
+        send(vk, rep);
+        if (!g_modMenuOpen) return;
+    }
+    if (g_padEdges.Pressed(GP_FACE1))      send(VK_RETURN, false);
+    else if (g_padEdges.Pressed(GP_FACE2)) send(VK_ESCAPE, false);
+    else if (g_padEdges.Pressed(GP_FACE3)) send(VK_DELETE, false);
+}
+
 static void TickModMenu(CInstance* self, CInstance* other) {
     // Proactively hook the game window once available so even the first F2 press is isolated.
     if (!g_gameHwnd) EnsureGameWndProcHooked(self, other);
@@ -17433,6 +18030,7 @@ static void TickModMenu(CInstance* self, CInstance* other) {
             if (!g_modMenuOpen) break;
             ProcessModMenuKeyEvent(ev, self, other);
         }
+        ProcessModMenuPad(self, other);
         return;
     }
     if (g_modMenuCloseCooldown > 0) {
@@ -17566,6 +18164,14 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
             { 0x790b150, &g_fn_place_free,                  "place_free" },
             { 0x7910cb0, &g_fn_io_clear,                    "io_clear" },
             { 0x7a750e0, &g_fn_window_handle,               "window_handle" },
+            { 0x7aac510, &g_fn_gamepad_get_device_count,    "gamepad_get_device_count" },
+            { 0x7aac190, &g_fn_gamepad_is_connected,        "gamepad_is_connected" },
+            { 0x7aabf10, &g_fn_gamepad_button_check,        "gamepad_button_check" },
+            { 0x7aabe90, &g_fn_gamepad_axis_value,          "gamepad_axis_value" },
+            { 0x7aac4b0, &g_fn_gamepad_get_description,     "gamepad_get_description" },
+            { 0x790fe10, &g_fn_keyboard_check,              "keyboard_check" },
+            { 0x7a83f90, &g_fn_keyboard_key_release,        "keyboard_key_release" },
+            { 0x7a83f40, &g_fn_keyboard_key_press,          "keyboard_key_press" },
         };
         int numFuncs = sizeof(funcs) / sizeof(funcs[0]);
         int found = 0;
@@ -17888,6 +18494,15 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
 
     case PROBE_ACTIVE: {
 
+        // Controller: read every connected pad once per frame (main thread), then decide whether the
+        // game must ignore it this frame (Mod Settings open / LT mod layer held).
+        g_savedSelf = self;
+        g_savedOther = other;
+        g_inputMainThreadId = GetCurrentThreadId();
+        PollGamepad();
+        UpdatePadMenuHold();
+        UpdatePadSuppression();
+
         // Graph A11y navigator (Phase 4). Dormant until screens are registered and
         // g_navEnabled is set — keeps the shipping heuristic mod behavior unchanged.
         if (g_navEnabled) {
@@ -17904,15 +18519,15 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
                 // Single-item menu Up/Down re-read: when a kernel menu has only 1 item,
                 // pressing Up/Down/W/S (or remapped Up/Down) cannot move selection, so re-read it.
                 static bool s_singleItemUpDownPrev = false;
-                bool upDownNow = ((GetAsyncKeyState(VK_UP) & 0x8000) != 0) ||
-                                 ((GetAsyncKeyState(VK_DOWN) & 0x8000) != 0) ||
-                                 ((GetAsyncKeyState('W') & 0x8000) != 0) ||
-                                 ((GetAsyncKeyState('S') & 0x8000) != 0);
+                bool upDownNow = ((KeyDownAny(VK_UP)) != 0) ||
+                                 ((KeyDownAny(VK_DOWN)) != 0) ||
+                                 ((KeyDownAny('W')) != 0) ||
+                                 ((KeyDownAny('S')) != 0);
                 if (!upDownNow && g_fn_variable_global_get) {
                     int vkW = (int)ReadGlobalReal("mapW", 0.0);
                     int vkS = (int)ReadGlobalReal("mapS", 0.0);
-                    if (vkW >= 8 && vkW <= 254 && (GetAsyncKeyState(vkW) & 0x8000) != 0) upDownNow = true;
-                    if (vkS >= 8 && vkS <= 254 && (GetAsyncKeyState(vkS) & 0x8000) != 0) upDownNow = true;
+                    if (vkW >= 8 && vkW <= 254 && (KeyDownAny(vkW)) != 0) upDownNow = true;
+                    if (vkS >= 8 && vkS <= 254 && (KeyDownAny(vkS)) != 0) upDownNow = true;
                 }
                 bool upDownJust = upDownNow && !s_singleItemUpDownPrev;
                 s_singleItemUpDownPrev = upDownNow;
@@ -17957,6 +18572,11 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
         // --- K. Every frame: keyboard input for navigation & mod hotkeys ---
         {
             ModAction modAction = ProcessInputKeys();
+            bool hotkeyFromPad = false;
+            if (modAction == MOD_ACT_COUNT) {
+                modAction = PollGamepadHotkey();
+                hotkeyFromPad = (modAction != MOD_ACT_COUNT);
+            }
             bool uiOpen = g_inBattle ||
                           (g_screenMgr && g_screenMgr->Top() != nullptr) ||
                           (g_activeMenuObjIdx >= 0) ||
@@ -17974,7 +18594,7 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
             switch (modAction) {
             case MOD_ACT_MENU: {
                 const KeyBinding& mk = g_modConfig.keys[MOD_ACT_MENU];
-                bool safeInTextInput = (mk.vk >= VK_F1 && mk.vk <= VK_F24) || mk.ctrl || mk.alt;
+                bool safeInTextInput = hotkeyFromPad || (mk.vk >= VK_F1 && mk.vk <= VK_F24) || mk.ctrl || mk.alt;
                 if (!InputWidgetAlive() || safeInTextInput) {
                     OpenModMenu(self, other);
                 }
@@ -18121,7 +18741,7 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
                 SpeakText(Tr(g_debugMode ? MSTR_DEBUG_ON : MSTR_DEBUG_OFF), true);
                 break;
             case MOD_ACT_HELP: {
-                std::string helpText = FormatDynamicHelpText(g_modConfig);
+                std::string helpText = FormatDynamicHelpText(g_modConfig, g_padEverConnected, g_padStyle);
                 SpeakText(helpText.c_str(), true);
                 break;
             }
@@ -18508,15 +19128,15 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
                 bool arrowPressed = false;
                 {
                     static bool s_legacyUpDownPrev = false;
-                    bool udNow = ((GetAsyncKeyState(VK_UP) & 0x8000) != 0) ||
-                                 ((GetAsyncKeyState(VK_DOWN) & 0x8000) != 0) ||
-                                 ((GetAsyncKeyState('W') & 0x8000) != 0) ||
-                                 ((GetAsyncKeyState('S') & 0x8000) != 0);
+                    bool udNow = ((KeyDownAny(VK_UP)) != 0) ||
+                                 ((KeyDownAny(VK_DOWN)) != 0) ||
+                                 ((KeyDownAny('W')) != 0) ||
+                                 ((KeyDownAny('S')) != 0);
                     if (!udNow && g_fn_variable_global_get) {
                         int vkW = (int)ReadGlobalReal("mapW", 0.0);
                         int vkS = (int)ReadGlobalReal("mapS", 0.0);
-                        if (vkW >= 8 && vkW <= 254 && (GetAsyncKeyState(vkW) & 0x8000) != 0) udNow = true;
-                        if (vkS >= 8 && vkS <= 254 && (GetAsyncKeyState(vkS) & 0x8000) != 0) udNow = true;
+                        if (vkW >= 8 && vkW <= 254 && (KeyDownAny(vkW)) != 0) udNow = true;
+                        if (vkS >= 8 && vkS <= 254 && (KeyDownAny(vkS)) != 0) udNow = true;
                     }
                     arrowPressed = udNow && !s_legacyUpDownPrev;
                     s_legacyUpDownPrev = udNow;
@@ -19348,10 +19968,10 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
                     static bool s_rsUpDownPrev = false;
                     static int  s_rsPendingFrame = -1;
                     static double s_rsPendingAlt = -999, s_rsPendingPage = -999;
-                    bool udNow = ((GetAsyncKeyState(VK_UP) & 0x8000) != 0) ||
-                                 ((GetAsyncKeyState(VK_DOWN) & 0x8000) != 0) ||
-                                 ((GetAsyncKeyState('W') & 0x8000) != 0) ||
-                                 ((GetAsyncKeyState('S') & 0x8000) != 0);
+                    bool udNow = ((KeyDownAny(VK_UP)) != 0) ||
+                                 ((KeyDownAny(VK_DOWN)) != 0) ||
+                                 ((KeyDownAny('W')) != 0) ||
+                                 ((KeyDownAny('S')) != 0);
                     if (udNow && !s_rsUpDownPrev) {
                         s_rsPendingFrame = g_frameCount;
                         s_rsPendingAlt = altSel;
@@ -20264,6 +20884,8 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
                 g_hookSteamUpdate.Remove();
                 LogMsg("steam_gml_update hook removed");
             }
+            RemoveAxisHook();
+            RemoveKeybdEventPatch();
 
             if (g_accessThread) {
                 WaitForSingleObject(g_accessThread, 3000);

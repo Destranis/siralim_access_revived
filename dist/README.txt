@@ -51,8 +51,9 @@ HOTKEYS (the game's own controls continue to work normally)
 
 General and Help:
 - F2: Open in-game Mod Settings (adjust navigation beacon volume and
-  mode, and rebind all mod hotkeys; saved to siralim_access_config.ini
-  in the game folder)
+  mode, turn controller support on or off, and rebind all mod hotkeys
+  and controller buttons; saved to siralim_access_config.ini in the
+  game folder)
 - F1: Speak all current mod keybindings
 - F12: Toggle debug logging (writes accessibility_proxy.log in the
   game folder)
@@ -124,6 +125,63 @@ Screen-Specific Reading Controls:
 - Battle History / Combat Log: Up/Down (or W/S) moves entry by entry,
   Left/Right or PageUp/PageDown jumps pages, Home/End jumps to the
   first or last entry.
+
+
+CONTROLLER
+==========
+
+The mod works with any controller the game supports: Xbox, PlayStation,
+Nintendo Switch Pro, Steam Input and most generic controllers. It reads
+the controller the same way the game does, and speaks button names the
+way they are printed on your controller (for example RB, R1 or R). The
+mod announces when a controller is connected or disconnected. The
+names below are for an Xbox controller; on PlayStation, LT is L2, LB
+and RB are L1 and R1, View is Share and Menu is Options. On Nintendo,
+LT is ZL, LB and RB are L and R, View is Minus and Menu is Plus.
+
+Menus, battles, dialogs and the mod's own reading screens (tutorials,
+battle history, achievements, blessings) follow the D-pad and the left
+stick, exactly like the arrow keys.
+
+The game never uses the shoulder buttons, the triggers, View, Menu or
+the stick clicks, so the mod uses them. Holding LT turns on the "mod
+layer": while LT is held the game ignores the controller, so LT can
+be combined with any button, including A, B, X, Y and the D-pad, without
+the game reacting. The game gets the controller back once you let go
+of every button.
+
+Walking and menus use the D-pad and the left stick, as in the game.
+The game would also walk with the right stick; the mod takes the right
+stick over for reading information instead. Holding a direction in a
+menu scrolls calmly (one item at a time) so every item is spoken.
+
+Default controller buttons:
+- RB / LB: Next / previous point of interest
+- LT + RB / LT + LB: Next / previous category
+- RT: Closest point of interest in the current category
+- Right stick up: Current quest
+- Right stick right: Read party stats
+- Right stick down: Realm effects
+- Right stick left: Read the active menu information
+- Right stick click: Current point of interest and facing
+- Left stick click: Stop navigation
+- LT + B: Re-read the last tutorial
+- LT + D-pad up, right, down, left: Detail sections 1, 2, 3 and 4
+- LT + A: List the detail sections on this screen
+- LT + View: Speak all keyboard and controller bindings
+- LT + Menu: Open or close Mod Settings
+
+In Mod Settings: D-pad or left stick moves, left and right change
+values, A selects or rebinds, X resets the controller button of the
+selected action to its default, and B closes. To rebind with the
+controller, press A on an action, then press the new button, or hold LT
+together with another button for a combination. A, B, X, Y and the D-pad
+can only be used together with LT, because the game uses them. Press B
+alone to cancel. The "Controller support" setting turns all controller
+hotkeys off or on (Mod Settings itself always works with the controller).
+
+If you turned off "Gamepad Support" in the game's own Controls options,
+the mod leaves the controller alone too.
 
 
 WHAT IS SUPPORTED
