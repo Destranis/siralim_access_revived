@@ -86,7 +86,7 @@ For mono audio or speaker play, you can switch Beacon mode in F2 Mod
 Settings to "Mono, turn tones": continuous beeping turns off, spoken
 turn prompts switch to direction-first with step counts (for example,
 "south 4"), and 3 ascending tones play at 3, 2, and 1 steps before
-each turn.
+each turn and before arriving.
 
 Party, Quests, Realm, and Menus:
 - Equals (=): Read party creature stats

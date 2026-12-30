@@ -2316,32 +2316,93 @@ static int SpecGameIdAt(double instId, const char* arrName, int idx) {
     return (int)RValueToDouble(elem);
 }
 
-// The combined spoken line for one spec: "ClassName. Flavor. Playstyle. Starting creatures: X and Y."
-// Creatures are read live from the instance, so this is only correct for the FOCUSED (== selected)
-// spec — which is the only node the differ ever reads out.
-static std::string BuildSpecLine(int gameId) {
-    std::string out;
-    const char* cls = SpecClassByGameId(gameId);
-    if (cls && cls[0]) { out += cls; out += "."; }
-    int row = SpecCsvRowByGameId(gameId);
-    if (row >= 0) {
-        const char* desc  = GetLocalizedSpecDesc(row + 1);
-        const char* style = GetLocalizedSpecStyle(row + 1);
-        if (desc && desc[0])   { out += " "; out += desc; }
-        if (style && style[0]) { out += " "; out += style; }
+// Forward declarations for live YYC script helpers defined further down.
+static std::string CallYycScriptString1(YYGML_ScriptFn fn, double argVal);
+static std::string CallYYCScriptString3(YYGML_ScriptFn fn, const RValue& a0, const RValue& a1, const RValue& a2);
+static std::string CallLczRaw(const char* key);
+static std::string KeyNameF();
+
+// Read the exact localized specialization name for any of the 43 specs via scr_LangSpec(id, true, false).
+static std::string CallSpecName(int gameId) {
+    if (gameId < 0) return std::string();
+    if (g_fn_scr_LangSpec) {
+        RValue idRv, trueRv, falseRv;
+        MakeRealRValue(&idRv, (double)gameId);
+        memset(&trueRv, 0, sizeof(trueRv));  trueRv.kind  = KIND_BOOL; trueRv.val  = 1.0;
+        memset(&falseRv, 0, sizeof(falseRv)); falseRv.kind = KIND_BOOL; falseRv.val = 0.0;
+        std::string nm = CallYYCScriptString3(g_fn_scr_LangSpec, idRv, trueRv, falseRv);
+        if (!nm.empty()) return nm;
     }
-    double instId = SpecInstId();
-    // ReadInstanceString shares one static buffer — copy the first creature before reading the second.
-    const char* c1 = ReadInstanceString(g_savedSelf, g_savedOther, instId, "name");
-    std::string first = (c1 && c1[0]) ? c1 : std::string();
-    const char* c2 = ReadInstanceString(g_savedSelf, g_savedOther, instId, "name2");
-    std::string second = (c2 && c2[0]) ? c2 : std::string();
-    if (!first.empty() && !second.empty())
-        out += " " + TrFmt(MSTR_STARTING_CRITS, first, second) + ".";
-    else if (!first.empty())
-        out += " " + TrFmt(MSTR_STARTING_CRIT, first) + ".";
+    const char* fb = SpecClassByGameId(gameId);
+    return (fb && fb[0]) ? std::string(fb) : std::string();
+}
+
+// Read an instance's live .sortname string cleanly (unwrapping Scribble [[...]] brackets
+// and stripping any redundant "Sorting By:" prefix).
+static std::string ReadCleanSortName(double instId) {
+    if (instId <= 0 || !InstanceVarExists(g_savedSelf, g_savedOther, instId, "sortname"))
+        return std::string();
+    const char* sn = ReadInstanceString(g_savedSelf, g_savedOther, instId, "sortname");
+    if (!sn || !sn[0]) return std::string();
+    std::string unwrapped = StripBrackets(std::string(sn));
+    char cleaned[256];
+    CleanTextForSpeech(unwrapped.c_str(), cleaned, sizeof(cleaned));
+    return CleanSortNameText(std::string(cleaned));
+}
+
+// The combined spoken line for one spec: "ClassName. Flavor. Playstyle. Starting creatures: X and Y."
+// Queries the game's live YYC scripts first so ALL 43 specs (basic AND advanced, in all 15
+// languages) speak their full name, description, and playstyle; falls back to g_specData.
+static std::string BuildSpecLine(int gameId, int page = 1, int totalPages = 1, bool includePage = false) {
+    std::string out;
+    if (includePage && totalPages > 1) {
+        out += TrPageOf(page, totalPages) + ". ";
+    }
+    std::string clsStr = CallSpecName(gameId);
+    if (!clsStr.empty()) { out += clsStr; out += "."; }
+
+    std::string descStr = g_fn_scr_SpecializationDesc ? CallYycScriptString1(g_fn_scr_SpecializationDesc, (double)gameId) : std::string();
+    std::string styleStr = g_fn_scr_SpecializationPlaystyle ? CallYycScriptString1(g_fn_scr_SpecializationPlaystyle, (double)gameId) : std::string();
+    int row = SpecCsvRowByGameId(gameId);
+    if (descStr.empty() && row >= 0) {
+        const char* d = GetLocalizedSpecDesc(row + 1);
+        if (d && d[0]) descStr = d;
+    }
+    if (styleStr.empty() && row >= 0) {
+        const char* s = GetLocalizedSpecStyle(row + 1);
+        if (s && s[0]) styleStr = s;
+    }
+    if (!descStr.empty())  { if (!out.empty()) out += " "; out += descStr; }
+    if (!styleStr.empty()) { if (!out.empty()) out += " "; out += styleStr; }
+
+    if (gameId > 0) {
+        double instId = SpecInstId();
+        // ReadInstanceString shares one static buffer — copy the first creature before reading the second.
+        const char* c1 = ReadInstanceString(g_savedSelf, g_savedOther, instId, "name");
+        std::string first = (c1 && c1[0]) ? c1 : std::string();
+        const char* c2 = ReadInstanceString(g_savedSelf, g_savedOther, instId, "name2");
+        std::string second = (c2 && c2[0]) ? c2 : std::string();
+        if (!first.empty() && !second.empty())
+            out += " " + TrFmt(MSTR_STARTING_CRITS, first, second) + ".";
+        else if (!first.empty())
+            out += " " + TrFmt(MSTR_STARTING_CRIT, first) + ".";
+    }
     if (out.empty()) out = TrFmt(MSTR_SPEC_NUM, std::to_string(gameId));
     return out;
+}
+
+static std::string SpecChooserContextHeader(bool advanced) {
+    const char* key = advanced ? "L_SPEC_TOGGLE_BASIC" : "L_SPEC_TOGGLE_ADVANCED";
+    const char* fb  = advanced ? "Show Basic Specs"    : "Show Advanced Specs";
+    std::string raw = CallLczRaw(key);
+    std::string lbl;
+    if (!raw.empty()) {
+        char cleaned[256];
+        CleanTextForSpeech(raw.c_str(), cleaned, sizeof(cleaned));
+        lbl = cleaned;
+    }
+    if (lbl.empty()) lbl = fb;
+    return FormatSpecChooserHeader(advanced, KeyNameF(), lbl);
 }
 
 // The "Play as X?" prompt for confirm mode: the game's own localized message/desc if present,
@@ -2358,21 +2419,28 @@ static std::string BuildConfirmPrompt(double instId) {
         return sub ? std::string(sub) : s;
     }
     int selInt = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "itemSelected", -1);
-    const char* cls = SpecClassByGameId(SpecGameIdAt(instId, SpecArrayName(instId), selInt));
-    if (cls && cls[0]) return TrFmt(MSTR_PLAY_AS_Q, cls);
+    int page   = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "pageSelected", 1);
+    int perPg  = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "itemsperpage", 17);
+    int absIdx = SpecPagedArrayIndex(page, perPg, selInt);
+    int gid = SpecGameIdAt(instId, SpecArrayName(instId), absIdx);
+    std::string clsStr = CallSpecName(gid);
+    if (!clsStr.empty()) return TrFmt(MSTR_PLAY_AS_Q, clsStr);
     return Tr(MSTR_CONFIRM_Q);
 }
 
 static nav::Screen g_specScreen;
-static int g_specSyncedSel = -999;  // last selection mirrored into the kernel cursor
-static int g_specRawSel    = -999;  // last raw selection value seen (settle debounce)
-static int g_specSettle    = 0;     // frames the raw selection has held steady
-static int g_specLastMode  = -1;    // last confirm mode (detects list<->confirm transitions)
+static int g_specSyncedSel    = -999;  // last selection mirrored into the kernel cursor
+static int g_specRawSel       = -999;  // last raw selection value seen (settle debounce)
+static int g_specSettle       = 0;     // frames the raw selection has held steady
+static int g_specLastMode     = -1;    // last confirm mode (detects list<->confirm transitions)
+static int g_specLastAdvanced = -1;    // last advanced toggle state (F key: 0=basic, 1=advanced)
+static int g_specLastPage     = -1;    // last pageSelected seen (Left/Right flips pages)
+static int g_specAnnouncedPg  = -1;    // last pageSelected announced via Page X of Y
 static const int SPEC_SETTLE_FRAMES = 10;  // let .name/.name2 catch up + avoid fast-scroll spam
 
 static void SpecResetSync() { g_specSyncedSel = -999; g_specRawSel = -999; g_specSettle = 0; }
 
-// Immediate-mode Build recipe: declares the current spec list, or the Yes/No confirm dialog.
+// Immediate-mode Build recipe: declares the current page of basic/advanced specs, or the Yes/No confirm dialog.
 static void SpecBuild(graph::GraphBuilder& b) {
     double instId = SpecInstId();
     if (instId <= 0) return;   // nothing to declare -> treated as empty this frame
@@ -2403,20 +2471,55 @@ static void SpecBuild(graph::GraphBuilder& b) {
         return;
     }
 
-    // List mode: one node per basic (or advanced) spec.
+    // List mode: one node per spec on the current page (items_basic = 1 page of 17;
+    // items_advanced = 2 pages: 17 on page 1, 9 on page 2). Left/Right switches pages.
+    bool adv   = ReadInstanceReal(g_savedSelf, g_savedOther, instId, "advanced", 0) > 0.5;
+    int page   = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "pageSelected", 1);
+    int pages  = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "pages", 1);
+    int perPg  = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "itemsperpage", 17);
+    int onPage = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "itemsonpage", 0);
+    if (page < 1) page = 1;
+    if (pages < 1) pages = 1;
+    if (perPg < 1) perPg = 17;
+
     RValue arr;
     if (!ReadInstanceArray(instId, SpecArrayName(instId), arr)) return;
-    int len = GetArrayLength(arr, 60);
-    for (int i = 1; i < len; i++) {   // slot 0 is a count
+    int rawLen = GetArrayLength(arr, 60);
+    int totalCount = rawLen > 0 ? rawLen - 1 : 0;
+    RValue el0;
+    if (rawLen > 0 && ReadArrayElement(arr, 0, el0)) {
+        int k0 = el0.kind & 0x1F;
+        if (k0 == KIND_REAL || k0 == KIND_INT32 || k0 == KIND_INT64)
+            totalCount = ResolveCountAtZeroLength(rawLen, true, RValueToDouble(el0));
+    }
+    int startIdx = (page - 1) * perPg + 1;
+    int countOnPage = onPage;
+    if (countOnPage < 1) {
+        int rem = totalCount - (startIdx - 1);
+        countOnPage = rem > perPg ? perPg : (rem > 0 ? rem : 0);
+    }
+    if (startIdx + countOnPage - 1 > totalCount)
+        countOnPage = totalCount - startIdx + 1;
+    if (countOnPage < 1) return;
+
+    std::string nodePre = (adv ? "speca:" : "specb:") + std::to_string(page) + ":";
+    b.PushContext(SpecChooserContextHeader(adv));
+    for (int i = 1; i <= countOnPage; i++) {
+        int absIdx = SpecPagedArrayIndex(page, perPg, i);
         RValue elem;
-        if (!ReadArrayElement(arr, i, elem)) continue;
+        if (!ReadArrayElement(arr, absIdx, elem)) continue;
         int gameId = (int)RValueToDouble(elem);
-        if (gameId <= 0) continue;
+        if (gameId < 0) continue; // gameId == 0 is valid (L_RANDOM = Random specialization)
         graph::NodeVtable vt;
         vt.Announcements.push_back(graph::NodeAnnouncement(
-            [gameId]() { return BuildSpecLine(gameId); }, graph::kind::Label));
-        b.Add(graph::ControlId::Structural("spec:" + std::to_string(gameId)), vt);
+            [gameId, page, pages]() {
+                bool showPg = (pages > 1 && page != g_specAnnouncedPg);
+                if (showPg) g_specAnnouncedPg = page;
+                return BuildSpecLine(gameId, page, pages, showPg);
+            }, graph::kind::Label));
+        b.Add(graph::ControlId::Structural(nodePre + std::to_string(gameId)), vt);
     }
+    b.PopContext();
 }
 
 // Mirror the game's current selection into the kernel cursor. List mode is debounced so the
@@ -2428,7 +2531,22 @@ static void SpecSyncSelection(bool immediate) {
     if (instId <= 0) return;
 
     int mode = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "mode", 0);
-    if (mode != g_specLastMode) { g_specLastMode = mode; SpecResetSync(); }
+    int adv  = (ReadInstanceReal(g_savedSelf, g_savedOther, instId, "advanced", 0) > 0.5) ? 1 : 0;
+    int page = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "pageSelected", 1);
+    int perPg = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "itemsperpage", 17);
+    if (page < 1) page = 1;
+    if (perPg < 1) perPg = 17;
+
+    bool modeChanged = (mode != g_specLastMode);
+    bool advChanged  = (mode == 0 && g_specLastAdvanced >= 0 && adv != g_specLastAdvanced);
+    bool pageChanged = (mode == 0 && g_specLastPage >= 0 && page != g_specLastPage);
+    if (modeChanged) { g_specLastMode = mode; SpecResetSync(); }
+    if (mode == 0) {
+        g_specLastAdvanced = adv;
+        g_specLastPage = page;
+    }
+    if (advChanged) { g_specAnnouncedPg = -1; SpecResetSync(); immediate = true; }
+    if (pageChanged) { SpecResetSync(); immediate = true; }
 
     if (mode > 0) {
         int cSel = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "cSelected", -999);
@@ -2447,19 +2565,22 @@ static void SpecSyncSelection(bool immediate) {
         g_specRawSel = raw; g_specSettle = SPEC_SETTLE_FRAMES;
     }
     if (raw == g_specSyncedSel) return;
-    int gameId = SpecGameIdAt(instId, SpecArrayName(instId), raw);
-    if (gameId < 0) return;
+    int absIdx = SpecPagedArrayIndex(page, perPg, raw);
+    int gameId = SpecGameIdAt(instId, SpecArrayName(instId), absIdx);
+    if (gameId < 0) return; // gameId == 0 is valid (L_RANDOM = Random specialization)
+    if (g_debugMode) DebugLog("[SPEC] adv=%d page=%d perPg=%d sel=%d absIdx=%d gameId=%d", adv, page, perPg, raw, absIdx, gameId);
     g_specSyncedSel = raw;
-    g_navigator->SyncToStructural(graph::ControlId::Structural("spec:" + std::to_string(gameId)));
+    std::string nodePre = ((adv != 0) ? "speca:" : "specb:") + std::to_string(page) + ":";
+    g_navigator->SyncToStructural(graph::ControlId::Structural(nodePre + std::to_string(gameId)));
 }
 
 // Wire the spec chooser screen into the manager (called once from GetScreenManager).
 static void RegisterSpecChooserScreen(nav::ScreenManager& mgr) {
-    g_specScreen.ScreenName = Tr(MSTR_CHOOSE_SPEC);
+    g_specScreen.ScreenName = "";
     g_specScreen.Layer      = 10;
     g_specScreen.IsActive   = []() -> bool { return NavOwnsSpecChooser() && SpecInstId() > 0; };
     g_specScreen.Build      = [](graph::GraphBuilder& b) { SpecBuild(b); };
-    g_specScreen.OnPush     = []() { g_specScreen.ScreenName = Tr(MSTR_CHOOSE_SPEC); g_specLastMode = -1; SpecResetSync(); };
+    g_specScreen.OnPush     = []() { g_specScreen.ScreenName = ""; g_specLastMode = -1; g_specLastAdvanced = -1; g_specLastPage = -1; g_specAnnouncedPg = -1; SpecResetSync(); };
     g_specScreen.OnFocus    = []() { SpecSyncSelection(true); };
     g_specScreen.OnUpdate   = []() { SpecSyncSelection(false); };
     mgr.Register(&g_specScreen);
@@ -3291,7 +3412,12 @@ struct ListScreenDesc {
     // has NO up/down selection (obj_blessings only pages with A/D, itemSelected stays 1), so reading
     // "the current selection" would repeat item 1 on every row. Overrides descFn for indexed nodes.
     std::string (*itemFn)(double instId, int idx) = nullptr;
+    // Optional custom page item count builder (overrides countVar when set — e.g. obj_codex derives
+    // the exact count synchronously from chaps[0] before Draw_64 updates itemsonpage).
+    int (*countFn)(double instId) = nullptr;
 };
+
+static bool InputWidgetAlive();
 
 // True when descriptor d can actually take over its object right now (object alive + readable). In
 // list mode that means a string text array resolves (and if descVar is set, that desc has settled);
@@ -3306,7 +3432,7 @@ static bool ListClaims(ListScreenDesc* d) {
     if (InstanceVarExists(g_savedSelf, g_savedOther, id, "showme") &&
         ReadInstanceReal(g_savedSelf, g_savedOther, id, "showme", 1) <= 0)
         return false;
-    if (d->descMode && d->countVar) {
+    if (d->descMode && (d->countVar || d->countFn)) {
         // The item count (itemsonpage/onpage/...) is computed by the object's Draw_64, so on the
         // very first frame(s) it is still the Create value (0). Claiming then built ONE fixed node,
         // read it without a position, and a frame later re-read it as "…, 1 of N" (double read).
@@ -3314,8 +3440,9 @@ static bool ListClaims(ListScreenDesc* d) {
         static std::map<const ListScreenDesc*, std::pair<double, int>> s_open;
         auto& o = s_open[d];
         if (o.first != id) { o.first = id; o.second = g_frameCount; }
-        if (g_frameCount - o.second < 3 &&
-            (int)ReadInstanceReal(g_savedSelf, g_savedOther, id, d->countVar, 0) < 1)
+        int cnt = d->countFn ? d->countFn(id)
+                             : (int)ReadInstanceReal(g_savedSelf, g_savedOther, id, d->countVar, 0);
+        if (g_frameCount - o.second < 3 && cnt < 1)
             return false;
     }
     if (d->descMode) {
@@ -3342,8 +3469,12 @@ static bool ListClaims(ListScreenDesc* d) {
     return true;
 }
 
-// descMode item count: from countVar (a real) if set, else 1 (single fixed node). Clamped >= 1.
+// descMode item count: from countFn or countVar if set, else 1 (single fixed node). Clamped >= 1.
 static int ListDescCount(ListScreenDesc* d, double instId) {
+    if (d->countFn) {
+        int n = d->countFn(instId);
+        return n > 0 ? n : 1;
+    }
     if (!d->countVar) return 1;
     int n = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, d->countVar, 1);
     return n > 0 ? n : 1;
@@ -3791,30 +3922,32 @@ static std::string FormatBattleKnowledgeManaGains() {
     return out;
 }
 
-// Summoning Brazier heading (obj_library_beastiary with summon=1): the game's own
-// L_BESTIARY_INSTRUCTIONS ("Select a creature to summon. Cost: [resource_essence] 1000") + owned Essence.
+// Bestiary / Summoning Brazier heading: Summoning Brazier adds cost + owned Essence;
+// both announce the active sort order + "Press F to change sorting."
 static std::string BestiaryHeader(double instId) {
-    if (instId <= 0 || ReadInstanceReal(g_savedSelf, g_savedOther, instId, "summon", 0) <= 0)
-        return std::string();
-    std::string raw = CallLczRaw("L_BESTIARY_INSTRUCTIONS");
-    if (raw.empty()) raw = "Select a creature to summon. Cost: [resource_essence] 1000";
-    // Put the localized resource name after the amount: "Cost: 1000 Essence".
-    size_t tag = raw.find("[resource_essence]");
-    if (tag != std::string::npos) {
-        raw.erase(tag, strlen("[resource_essence]"));
-        while (tag < raw.size() && raw[tag] == ' ') raw.erase(tag, 1);
-        size_t numEnd = tag;
-        while (numEnd < raw.size() && (isdigit((unsigned char)raw[numEnd]) || raw[numEnd] == ',')) numEnd++;
-        raw.insert(numEnd, std::string(" ") + Tr(MSTR_RES_ESSENCE));
+    if (instId <= 0) return std::string();
+    std::string out;
+    if (ReadInstanceReal(g_savedSelf, g_savedOther, instId, "summon", 0) > 0) {
+        std::string raw = CallLczRaw("L_BESTIARY_INSTRUCTIONS");
+        if (raw.empty()) raw = "Select a creature to summon. Cost: [resource_essence] 1000";
+        // Put the localized resource name after the amount: "Cost: 1000 Essence".
+        size_t tag = raw.find("[resource_essence]");
+        if (tag != std::string::npos) {
+            raw.erase(tag, strlen("[resource_essence]"));
+            while (tag < raw.size() && raw[tag] == ' ') raw.erase(tag, 1);
+            size_t numEnd = tag;
+            while (numEnd < raw.size() && (isdigit((unsigned char)raw[numEnd]) || raw[numEnd] == ',')) numEnd++;
+            raw.insert(numEnd, std::string(" ") + Tr(MSTR_RES_ESSENCE));
+        }
+        char cleaned[512];
+        CleanTextForSpeech(raw.c_str(), cleaned, sizeof(cleaned));
+        out = cleaned;
+        while (!out.empty() && (out.back() == '.' || out.back() == ' ')) out.pop_back();
+        out += ".";
+        std::string ess = ReadGlobalNumericText("essence");
+        if (!ess.empty()) out += " " + TrFmt(MSTR_YOU_HAVE_CORES, ess + " " + std::string(Tr(MSTR_RES_ESSENCE)));
     }
-    char cleaned[512];
-    CleanTextForSpeech(raw.c_str(), cleaned, sizeof(cleaned));
-    std::string out(cleaned);
-    while (!out.empty() && (out.back() == '.' || out.back() == ' ')) out.pop_back();
-    out += ".";
-    std::string ess = ReadGlobalNumericText("essence");
-    if (!ess.empty()) out += " " + TrFmt(MSTR_YOU_HAVE_CORES, ess + " " + std::string(Tr(MSTR_RES_ESSENCE)));
-    return out;
+    return FormatSortedListHeader(out, ReadCleanSortName(instId));
 }
 
 static std::string BestiaryReadout(double instId) {
@@ -3941,6 +4074,23 @@ static std::string BestiaryReadout(double instId) {
         if (!src.empty()) { out += ". "; out += TrFmt(MSTR_SOURCE_LABEL, src); }
     }
 
+    // Announce sort mode changes when pressing F in Bestiary / Summoning Brazier.
+    static double      s_sortInst = -1;
+    static std::string s_sortName;
+    static int         s_sortPage = -1;
+    static int         s_sortSel  = -1;
+    int bpage = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "page", 1);
+    std::string curSort = ReadCleanSortName(instId);
+    if (!curSort.empty()) {
+        if (instId != s_sortInst) {
+            s_sortInst = instId; s_sortName = curSort; s_sortPage = -1; s_sortSel = -1;
+        } else if (curSort != s_sortName) {
+            s_sortName = curSort; s_sortPage = bpage; s_sortSel = sel;
+        }
+        if (instId == s_sortInst && bpage == s_sortPage && sel == s_sortSel && !out.empty())
+            out = TrFmt(MSTR_SORTING_BY, s_sortName) + " " + out;
+    }
+
     if (!out.empty()) s_lastReadout = out;
     return out;
 }
@@ -3987,10 +4137,46 @@ static std::string ReadPagedArrayEntry(double instId, const char* arrName, int p
     return std::string();
 }
 
+// Read authoritative total entry count from obj_codex.chaps[0] (verified from obj_codex_Draw_64:
+// Draw_64 checks chaps[0] == 0 for L_SEARCH_NORESULTS and computes pages = ceil(chaps[0] / itemsperpage)).
+// Returns -1 if chaps[0] is unavailable or non-numeric.
+static int CodexTotalCount(double instId) {
+    if (instId <= 0 || !InstanceVarExists(g_savedSelf, g_savedOther, instId, "chaps")) return -1;
+    RValue arr;
+    if (!ReadInstanceArray(instId, "chaps", arr) || arr.kind != KIND_ARRAY) return -1;
+    RValue e0;
+    if (!ReadArrayElement(arr, 0, e0)) return -1;
+    int k = e0.kind & 0x1F;
+    if (k == KIND_REAL || k == KIND_INT32 || k == KIND_INT64) {
+        int n = (int)RValueToDouble(e0);
+        return n >= 0 ? n : 0;
+    }
+    return -1;
+}
+
+static int CodexPageCount(double instId) {
+    int total = CodexTotalCount(instId);
+    if (total >= 0) {
+        int page    = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "page", 1);
+        int perPage = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "itemsperpage", 19);
+        return CodexPageItemCount(total, page, perPage);
+    }
+    return (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "itemsonpage", 1);
+}
+
+static std::string CodexNoResultsText() {
+    std::string nr = CallLczRaw("L_SEARCH_NORESULTS");
+    if (!nr.empty()) {
+        char buf[256]; CleanTextForSpeech(nr.c_str(), buf, sizeof(buf));
+        if (buf[0]) return std::string(buf);
+    }
+    return "No results were found.";
+}
+
 // Custom readout for obj_codex (all 8 Reference Lists + Game Information).
-// Verified from obj_codex_Draw_64: item titles live in .chaps[idx] and bodies in .chaptext[idx]
-// (with .text array holding wrapped/split lines when needed), where idx = (page-1)*itemsperpage + itemselected.
-// Never uses .str (which was only a scratch variable stuck on the first entry).
+// Verified from obj_codex_Draw_64: chaps[0] is total count (0 => L_SEARCH_NORESULTS); item titles live
+// in .chaps[idx] and bodies in .chaptext[idx] (with .text array holding wrapped/split lines when needed),
+// where idx = (page-1)*itemsperpage + itemselected. Never uses .str.
 static bool CodexIsSettling(int liveSel);
 static std::string CodexReadout(double instId) {
     static double      s_pgInst      = -1;
@@ -4004,6 +4190,12 @@ static std::string CodexReadout(double instId) {
         s_lastReadout.clear();
     }
 
+    int total = CodexTotalCount(instId);
+    if (total == 0) {
+        s_lastReadout = CodexNoResultsText();
+        return s_lastReadout;
+    }
+
     int sel = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "itemselected", -1);
     if (sel < 1) return std::string();
     if (CodexIsSettling(sel) && !s_lastReadout.empty())
@@ -4013,6 +4205,11 @@ static std::string CodexReadout(double instId) {
     int perPage = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "itemsperpage", 19);
     if (page < 1) page = 1;
     if (perPage < 1) perPage = 19;
+    if (total > 0) {
+        int calcPages = (total + perPage - 1) / perPage;
+        if (calcPages >= 1) pages = calcPages;
+        if ((page - 1) * perPage + sel > total) return std::string();
+    }
 
     std::string title = ReadPagedArrayEntry(instId, "chaps", page, perPage, sel);
     std::string body  = ReadPagedArrayEntry(instId, "chaptext", page, perPage, sel);
@@ -4064,7 +4261,28 @@ static std::string CodexReadout(double instId) {
         if (!mat.empty()  && out.find(mat)  == std::string::npos) { out += ". "; out += mat; }
     }
 
-    if (out.empty()) return out;
+    if (out.empty()) {
+        const char* ss = ReadGlobalString(g_savedSelf, g_savedOther, "searchstring");
+        if (ss && ss[0]) return CodexNoResultsText();
+        return out;
+    }
+
+    // Announce sort mode changes when pressing F in sortable Codex categories (cid == 20 = Skins).
+    static double      s_sortInst = -1;
+    static std::string s_sortName;
+    static int         s_sortPage = -1;
+    static int         s_sortSel  = -1;
+    int codexCid = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "cid", -1);
+    std::string curSort = (CodexFActionKind(codexCid) == 2) ? ReadCleanSortName(instId) : std::string();
+    if (!curSort.empty()) {
+        if (instId != s_sortInst) {
+            s_sortInst = instId; s_sortName = curSort; s_sortPage = -1; s_sortSel = -1;
+        } else if (curSort != s_sortName) {
+            s_sortName = curSort; s_sortPage = page; s_sortSel = sel;
+        }
+        if (instId == s_sortInst && page == s_sortPage && sel == s_sortSel)
+            out = TrFmt(MSTR_SORTING_BY, s_sortName) + " " + out;
+    }
 
     if (pages > 1) {
         if (instId != s_pgInst || page != s_pgNum) {
@@ -4077,6 +4295,43 @@ static std::string CodexReadout(double instId) {
     }
     s_lastReadout = out;
     return out;
+}
+
+// Header for obj_codex: verified from obj_codex_KeyPress_70 — F searches ONLY on cid 17/18,
+// sorts ONLY on cid 20 (Skins), and does nothing on all other Codex categories.
+static std::string CodexHeader(double instId) {
+    if (instId <= 0) return std::string();
+    int cid = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "cid", -1);
+    int kind = CodexFActionKind(cid);
+    if (kind == 2) {
+        return FormatSortedListHeader("", ReadCleanSortName(instId));
+    }
+    if (kind != 1) return std::string();
+    std::string searchLbl = CallLczRaw("L_SEARCH_SEARCH");
+    if (!searchLbl.empty()) {
+        char buf[128]; CleanTextForSpeech(searchLbl.c_str(), buf, sizeof(buf));
+        searchLbl = buf;
+    }
+    if (searchLbl.empty()) searchLbl = "Search";
+    std::string hdr = TrFmt(MSTR_PRESS_KEY_TO, KeyNameF(), searchLbl) + ".";
+    // Verified from obj_codex_Step_0: searchstring is global.searchstring (not an instance var).
+    const char* ss = ReadGlobalString(g_savedSelf, g_savedOther, "searchstring");
+    if ((!ss || !ss[0]) && InstanceVarExists(g_savedSelf, g_savedOther, instId, "searchstring")) {
+        ss = ReadInstanceString(g_savedSelf, g_savedOther, instId, "searchstring");
+    }
+    if (ss && ss[0]) {
+        char buf[256]; CleanTextForSpeech(ss, buf, sizeof(buf));
+        if (buf[0]) {
+            std::string sf = CallLczRaw("L_SEARCH_SEARCHINGFOR");
+            if (!sf.empty()) {
+                char sfb[256]; CleanTextForSpeech(sf.c_str(), sfb, sizeof(sfb));
+                hdr += " " + EndWithPeriod(FormatTemplate1(sfb, buf));
+            } else {
+                hdr += " Searching for: " + std::string(buf) + ".";
+            }
+        }
+    }
+    return hdr;
 }
 
 // Custom readout for obj_blessinglist (Codex -> Blessings of the Gods).
@@ -4161,11 +4416,15 @@ static std::string BlessingItem(double instId, int idx) {
 }
 
 // Dynamic headers for Enchanter Craft Spell Gem (2000 Crystal) and Blacksmith Forge (1000 Brimstone).
-static std::string GemCraftHeader(double) {
+static std::string GemCraftCostText() {
     std::string crys = ReadGlobalNumericText("crystal");
     std::string hdr = TrFmt(MSTR_CRAFT_GEM_HDR, Tr(MSTR_RES_CRYSTAL));
     if (!crys.empty()) hdr += TrFmt(MSTR_CONV_HAVE, crys);
     return hdr;
+}
+
+static std::string GemCraftHeader(double instId) {
+    return FormatSortedListHeader(GemCraftCostText(), ReadCleanSortName(instId));
 }
 
 static std::string GemCraftReadout(double instId);
@@ -4230,24 +4489,20 @@ static std::string GemCraftReadout(double instId) {
 
     // Announce sort mode change (F key toggles sorting) once when .sortname changes after open.
     std::string sortPrefix;
-    if (InstanceVarExists(g_savedSelf, g_savedOther, instId, "sortname")) {
-        const char* sn = ReadInstanceString(g_savedSelf, g_savedOther, instId, "sortname");
-        if (sn && sn[0]) {
-            char cleaned[128]; CleanTextForSpeech(sn, cleaned, sizeof(cleaned));
-            std::string curSort(cleaned);
-            if (instId != s_sortInst) {
-                s_sortInst = instId;
-                s_sortName = curSort;
-                s_sortPage = -1;
-                s_sortSel  = -1;
-            } else if (!curSort.empty() && curSort != s_sortName) {
-                s_sortName = curSort;
-                s_sortPage = page;
-                s_sortSel  = sel;
-            }
-            if (instId == s_sortInst && page == s_sortPage && sel == s_sortSel && !s_sortName.empty())
-                sortPrefix = TrFmt(MSTR_SORTING_BY, s_sortName) + " ";
+    std::string curSort = ReadCleanSortName(instId);
+    if (!curSort.empty()) {
+        if (instId != s_sortInst) {
+            s_sortInst = instId;
+            s_sortName = curSort;
+            s_sortPage = -1;
+            s_sortSel  = -1;
+        } else if (curSort != s_sortName) {
+            s_sortName = curSort;
+            s_sortPage = page;
+            s_sortSel  = sel;
         }
+        if (instId == s_sortInst && page == s_sortPage && sel == s_sortSel && !s_sortName.empty())
+            sortPrefix = TrFmt(MSTR_SORTING_BY, s_sortName) + " ";
     }
 
     if (pages > 1) {
@@ -4267,7 +4522,7 @@ static std::string GemCraftReadout(double instId) {
 static ListScreenDesc g_bestiaryScreen  = { "",           &g_objIdx_beastiary,     "beast", 15, true,  nullptr,  "itemsonpage", BestiaryReadout, BestiaryHeader };
 static bool BestiaryIsSettling(int liveSel) { return g_bestiaryScreen.syncedSel > 0 && liveSel != g_bestiaryScreen.syncedSel; }
 // Codex (obj_codex): all 8 Reference Lists + Game Information via .chaps + .chaptext (+ .text/.crit/.mat).
-static ListScreenDesc g_codexScreen     = { "",           &g_objIdx_codex,         "cdx",   15, true,  nullptr,  "itemsonpage", CodexReadout };
+static ListScreenDesc g_codexScreen     = { "",           &g_objIdx_codex,         "cdx",   15, true,  nullptr,  "itemsonpage", CodexReadout, CodexHeader };
 static bool CodexIsSettling(int liveSel) { return g_codexScreen.syncedSel > 0 && liveSel != g_codexScreen.syncedSel; }
 // Blessings of the Gods (obj_blessinglist): paged .items array.
 static ListScreenDesc g_blessingScreen  = { "",           &g_objIdx_blessinglist,  "bless", 15, true,  nullptr,  "itemsonpage", BlessingReadout };
@@ -4582,15 +4837,14 @@ static std::string MenuCreaturePanelText(double instId, int slotIndex, const std
         return out;
     }
 
-    // Slot 4: Relic
+    // Slot 4: Relic (F unattunes when equipped, verified from obj_menu_KeyPress_70)
     if (slotIndex == 4) {
         double rel = ReadInstanceReal(g_savedSelf, g_savedOther, critInst, "relic", -1);
         if (rel <= 0) return label + ". " + std::string(Tr(MSTR_WORD_NONE_EQUIPPED));
-        if (rel > 100000.0) {
-            std::string rn = ResolveItemInstanceName(rel);
-            if (!rn.empty()) return label + ". " + rn + ".";
-        }
-        return label + ". " + std::string(Tr(MSTR_EQUIPPED_WORD));
+        std::string rtext;
+        if (rel > 100000.0) rtext = ResolveItemInstanceName(rel);
+        if (rtext.empty()) rtext = Tr(MSTR_EQUIPPED_WORD);
+        return label + ". " + EndWithPeriod(rtext) + " " + std::string(Tr(MSTR_HINT_F_UNATTUNE));
     }
 
     // Slot 5: Manage Spell Gems
@@ -5499,6 +5753,7 @@ static std::string FormatRealmSelectorInfoPanel(double instId) {
     out += freeChoice ? std::string(Tr(MSTR_RS_TRAVEL_FREE)) : TrFmt(MSTR_RS_TRAVEL_COST, Tr(MSTR_RES_POWER));
     std::string pwr = ReadGlobalNumericText("ppower");
     if (!pwr.empty()) out += " " + TrFmt(MSTR_YOU_HAVE_CORES, pwr + " " + std::string(Tr(MSTR_RES_POWER)));
+    if (instab > 0) out += " " + std::string(Tr(MSTR_HINT_F_REROLL_PROPS));
     return out;
 }
 
@@ -5653,21 +5908,22 @@ static std::string ArtifactBoxReadout(double instId) {
     return out;
 }
 
-// Header for obj_itemmenu: shows .title or "Equip to <Creature>" when equipping from Creatures.
+// Header for obj_itemmenu: shows .title or "Equip to <Creature>" plus active sort mode + F hint.
 static std::string ItemMenuHeader(double instId) {
+    std::string base;
     if (InstanceVarExists(g_savedSelf, g_savedOther, instId, "title")) {
         const char* t = ReadInstanceString(g_savedSelf, g_savedOther, instId, "title");
         if (t && t[0]) {
             char cleaned[256]; CleanTextForSpeech(t, cleaned, sizeof(cleaned));
-            if (cleaned[0]) return std::string(cleaned);
+            if (cleaned[0]) base = std::string(cleaned);
         }
     }
-    if (ReadGlobalReal("needcritselect", 0.0) > 0.0) {
+    if (base.empty() && ReadGlobalReal("needcritselect", 0.0) > 0.0) {
         int csel = (int)ReadGlobalReal("critselected", 0.0);
         std::string cname = (csel >= 1) ? PartyCreatureName(csel) : std::string();
-        if (!cname.empty()) return "Equip to " + cname;
+        if (!cname.empty()) base = "Equip to " + cname;
     }
-    return std::string();
+    return FormatSortedListHeader(EndWithPeriod(base), ReadCleanSortName(instId));
 }
 
 // Forward check for obj_itemmenu settle state
@@ -5775,6 +6031,22 @@ static std::string ItemMenuReadout(double instId) {
 
     if (!quant.empty() && out.find(quant) == std::string::npos) { out += ", "; out += quant; }
     if (!str2.empty()  && out.find(str2)  == std::string::npos) { out += ". "; out += str2; }
+
+    // Announce sort mode changes when pressing F in Inventory / Equip Artifact.
+    static double      s_sortInst = -1;
+    static std::string s_sortName;
+    static int         s_sortPage = -1;
+    static int         s_sortSel  = -1;
+    std::string curSort = ReadCleanSortName(instId);
+    if (!curSort.empty()) {
+        if (instId != s_sortInst) {
+            s_sortInst = instId; s_sortName = curSort; s_sortPage = -1; s_sortSel = -1;
+        } else if (curSort != s_sortName) {
+            s_sortName = curSort; s_sortPage = page; s_sortSel = sel;
+        }
+        if (instId == s_sortInst && page == s_sortPage && sel == s_sortSel)
+            out = TrFmt(MSTR_SORTING_BY, s_sortName) + " " + out;
+    }
 
     if (pages > 1) {
         if (instId != s_pgInst || page != s_pgNum) {
@@ -6092,6 +6364,9 @@ static void BsuBuild(graph::GraphBuilder& b) {
         std::string brim = ReadGlobalNumericText("brimstone");
         if (!brim.empty()) ctx += TrFmt(MSTR_YOU_HAVE_RES_C, brim, Tr(MSTR_RES_BRIMSTONE));
     }
+    if (stage == 0 || stage >= 2) {
+        ctx = FormatSortedListHeader(EndWithPeriod(ctx), ReadCleanSortName(instId));
+    }
     int count = 1;
     if (stage == 0) {
         count = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "itemsonpage", 1);
@@ -6123,6 +6398,9 @@ static void BsuSync(bool immediate) {
     if (instId <= 0) return;
     int stage = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "stage", 0);
     bool stageChanged = (stage != g_bsuLastStage);
+    static double      s_bsuSortInst  = -1;
+    static int         s_bsuSortStage = -1;
+    static std::string s_bsuSortName;
     if (stageChanged) {
         g_bsuLastStage = stage;
         g_bsuSyncedSel = -999;
@@ -6130,7 +6408,20 @@ static void BsuSync(bool immediate) {
         g_bsuSettle    = 0;
         g_bsuStageChangeFrame = g_frameCount;
         g_bsuLastReadout.clear();
+        s_bsuSortInst = instId;
+        s_bsuSortStage = stage;
+        s_bsuSortName = (stage == 0 || stage >= 2) ? ReadCleanSortName(instId) : std::string();
         if (g_debugMode) DebugLog("[BSU] stage changed -> %d", stage);
+    } else if (stage == 0 || stage >= 2) {
+        std::string curSort = ReadCleanSortName(instId);
+        if (instId != s_bsuSortInst || stage != s_bsuSortStage) {
+            s_bsuSortInst = instId; s_bsuSortStage = stage; s_bsuSortName = curSort;
+        } else if (!immediate && !curSort.empty() && curSort != s_bsuSortName) {
+            s_bsuSortName = curSort;
+            g_bsuLastReadout.clear();
+            std::string msg = TrFmt(MSTR_SORTING_BY, curSort);
+            SpeakText(msg.c_str(), /*interrupt=*/true);
+        }
     }
     int sel = 1, count = 1;
     if (stage == 0) {
@@ -6353,7 +6644,24 @@ static void EgBuild(graph::GraphBuilder& b) {
         : (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "spellsonpage", 1);
     if (count < 1) count = 1;
 
-    b.PushContext(stage > 0 ? Tr(MSTR_SCR_SLOT_ACTIONS) : Tr(MSTR_SCR_GEM_SLOTS));
+    std::string ctx;
+    if (stage > 0) {
+        ctx = Tr(MSTR_SCR_SLOT_ACTIONS);
+    } else {
+        ctx = Tr(MSTR_SCR_GEM_SLOTS);
+        int movingIdx = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "moving_index", -1);
+        const char* mvKey = (movingIdx >= 0) ? "L_GEM_MOVE2" : "L_GEM_MOVE1";
+        const char* mvFb  = (movingIdx >= 0) ? "Confirm Move" : "Move Gem to Another Slot";
+        std::string mvRaw = CallLczRaw(mvKey);
+        std::string mvLbl;
+        if (!mvRaw.empty()) {
+            char buf[128]; CleanTextForSpeech(mvRaw.c_str(), buf, sizeof(buf));
+            mvLbl = buf;
+        }
+        if (mvLbl.empty()) mvLbl = mvFb;
+        ctx = EndWithPeriod(ctx) + " " + TrFmt(MSTR_PRESS_KEY_TO, KeyNameF(), mvLbl) + ".";
+    }
+    b.PushContext(ctx);
     for (int i = 1; i <= count; i++) {
         graph::NodeVtable vt;
         vt.Announcements.push_back(graph::NodeAnnouncement(
@@ -6371,11 +6679,34 @@ static void EgSync(bool immediate) {
     double instId = EgInstId();
     if (instId <= 0) return;
     int stage = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "stage", 0);
+    static double s_egMoveInst = -1;
+    static int    s_egLastMoving = -1;
     if (stage != g_egLastStage) {
         g_egLastStage = stage;
         g_egSyncedSel = -999;
         g_egRawSel    = -999;
         g_egSettle    = 0;
+        s_egMoveInst = instId;
+        s_egLastMoving = (stage == 0) ? (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "moving_index", -1) : -1;
+    } else if (stage == 0) {
+        int mv = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "moving_index", -1);
+        if (instId != s_egMoveInst) {
+            s_egMoveInst = instId; s_egLastMoving = mv;
+        } else if (!immediate && mv != s_egLastMoving) {
+            bool started = (mv >= 0 && s_egLastMoving < 0);
+            s_egLastMoving = mv;
+            g_egLastReadout.clear();
+            if (started) {
+                std::string raw1 = CallLczRaw("L_GEM_MOVE1");
+                std::string raw2 = CallLczRaw("L_GEM_MOVE2");
+                char b1[128] = "", b2[128] = "";
+                if (!raw1.empty()) CleanTextForSpeech(raw1.c_str(), b1, sizeof(b1));
+                if (!raw2.empty()) CleanTextForSpeech(raw2.c_str(), b2, sizeof(b2));
+                std::string msg = EndWithPeriod(b1[0] ? std::string(b1) : std::string("Move Gem to Another Slot"))
+                                + " " + TrFmt(MSTR_PRESS_KEY_TO, KeyNameF(), b2[0] ? std::string(b2) : std::string("Confirm Move")) + ".";
+                SpeakText(msg.c_str(), /*interrupt=*/true);
+            }
+        }
     }
     int sel   = (stage > 0)
         ? (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "menuSelected2", 1)
@@ -6832,7 +7163,10 @@ static void HistoryBuild(graph::GraphBuilder& b) {
     // If history was non-empty and just dropped to 0 on the closing frame, skip emitting
     // "No battle history recorded." so closing obj_history never flashes an empty message.
     if (n <= 0 && g_histLastSize > 0) return;
-    b.PushContext(Tr(MSTR_BATTLE_HISTORY));
+    std::string hdr = (n > 0)
+        ? (EndWithPeriod(Tr(MSTR_BATTLE_HISTORY)) + " " + std::string(Tr(MSTR_HINT_F_COPY_HIST)))
+        : std::string(Tr(MSTR_BATTLE_HISTORY));
+    b.PushContext(hdr);
     if (n <= 0) {
         graph::NodeVtable vt;
         vt.Announcements.push_back(graph::NodeAnnouncement([]() -> std::string {
@@ -8302,32 +8636,37 @@ static std::string ShopAllResourcesHeader() {
 }
 
 static std::string ShopHeader(double instId) {
-    if (ShopUsesAllResources(instId)) return ShopAllResourcesHeader();
-    std::string curName;
-    if (InstanceVarExists(g_savedSelf, g_savedOther, instId, "cur_name")) {
-        const char* cn = ReadInstanceString(g_savedSelf, g_savedOther, instId, "cur_name");
-        if (cn && cn[0]) {
-            char cleaned[256]; CleanTextForSpeech(cn, cleaned, sizeof(cleaned));
-            curName = cleaned;
+    std::string base;
+    if (ShopUsesAllResources(instId)) {
+        base = ShopAllResourcesHeader();
+    } else {
+        std::string curName;
+        if (InstanceVarExists(g_savedSelf, g_savedOther, instId, "cur_name")) {
+            const char* cn = ReadInstanceString(g_savedSelf, g_savedOther, instId, "cur_name");
+            if (cn && cn[0]) {
+                char cleaned[256]; CleanTextForSpeech(cn, cleaned, sizeof(cleaned));
+                curName = cleaned;
+            }
         }
-    }
-    std::string curAmt;
-    if (InstanceVarExists(g_savedSelf, g_savedOther, instId, "cur_amt")) {
-        RValue getArgs[2]; RefString kref;
-        MakeRealRValue(&getArgs[0], instId);
-        MakeStringRValue(&getArgs[1], &kref, "cur_amt");
-        RValue val; memset(&val, 0, sizeof(val));
-        g_fn_variable_instance_get(val, g_savedSelf, g_savedOther, 2, getArgs);
-        if (val.kind == KIND_STRING) {
-            const char* s = RValueToString(val);
-            if (s && s[0]) curAmt = s;
-        } else if (val.kind != KIND_UNDEFINED && val.kind != KIND_ARRAY) {
-            curAmt = std::to_string((long long)RValueToDouble(val));
+        std::string curAmt;
+        if (InstanceVarExists(g_savedSelf, g_savedOther, instId, "cur_amt")) {
+            RValue getArgs[2]; RefString kref;
+            MakeRealRValue(&getArgs[0], instId);
+            MakeStringRValue(&getArgs[1], &kref, "cur_amt");
+            RValue val; memset(&val, 0, sizeof(val));
+            g_fn_variable_instance_get(val, g_savedSelf, g_savedOther, 2, getArgs);
+            if (val.kind == KIND_STRING) {
+                const char* s = RValueToString(val);
+                if (s && s[0]) curAmt = s;
+            } else if (val.kind != KIND_UNDEFINED && val.kind != KIND_ARRAY) {
+                curAmt = std::to_string((long long)RValueToDouble(val));
+            }
         }
+        if (!curName.empty() && !curAmt.empty()) base = std::string(Tr(MSTR_SCR_SHOP)) + ". " + curName + ": " + curAmt;
+        else if (!curName.empty()) base = std::string(Tr(MSTR_SCR_SHOP)) + ". " + curName;
+        else base = Tr(MSTR_SCR_SHOP);
     }
-    if (!curName.empty() && !curAmt.empty()) return std::string(Tr(MSTR_SCR_SHOP)) + ". " + curName + ": " + curAmt;
-    if (!curName.empty()) return std::string(Tr(MSTR_SCR_SHOP)) + ". " + curName;
-    return Tr(MSTR_SCR_SHOP);
+    return FormatSortedListHeader(EndWithPeriod(base), ReadCleanSortName(instId));
 }
 
 static std::string ShopReadout(double instId) {
@@ -8449,19 +8788,15 @@ static std::string ShopReadout(double instId) {
 
     // 4. Sort mode change announcement (F key)
     std::string sortPrefix;
-    if (InstanceVarExists(g_savedSelf, g_savedOther, instId, "sortname")) {
-        const char* sn = ReadInstanceString(g_savedSelf, g_savedOther, instId, "sortname");
-        if (sn && sn[0]) {
-            char cleaned[128]; CleanTextForSpeech(sn, cleaned, sizeof(cleaned));
-            std::string curSort(cleaned);
-            if (instId != s_sortInst) {
-                s_sortInst = instId; s_sortName = curSort; s_sortPage = -1; s_sortSel = -1;
-            } else if (!curSort.empty() && curSort != s_sortName) {
-                s_sortName = curSort; s_sortPage = page; s_sortSel = sel;
-            }
-            if (instId == s_sortInst && page == s_sortPage && sel == s_sortSel && !s_sortName.empty())
-                sortPrefix = "Sorted by " + s_sortName + ". ";
+    std::string curSort = ReadCleanSortName(instId);
+    if (!curSort.empty()) {
+        if (instId != s_sortInst) {
+            s_sortInst = instId; s_sortName = curSort; s_sortPage = -1; s_sortSel = -1;
+        } else if (curSort != s_sortName) {
+            s_sortName = curSort; s_sortPage = page; s_sortSel = sel;
         }
+        if (instId == s_sortInst && page == s_sortPage && sel == s_sortSel && !s_sortName.empty())
+            sortPrefix = TrFmt(MSTR_SORTING_BY, s_sortName) + " ";
     }
 
     if (pages > 1) {
@@ -8635,19 +8970,15 @@ static std::string GemModReadout(double instId, int mode, int stage) {
 
         // Sort mode announcement (F key)
         std::string sortPrefix;
-        if (InstanceVarExists(g_savedSelf, g_savedOther, instId, "sortname")) {
-            const char* sn = ReadInstanceString(g_savedSelf, g_savedOther, instId, "sortname");
-            if (sn && sn[0]) {
-                char cleaned[128]; CleanTextForSpeech(sn, cleaned, sizeof(cleaned));
-                std::string curSort(cleaned);
-                if (instId != s_sortInst) {
-                    s_sortInst = instId; s_sortName = curSort; s_sortPage = -1; s_sortSel = -1;
-                } else if (!curSort.empty() && curSort != s_sortName) {
-                    s_sortName = curSort; s_sortPage = page; s_sortSel = liveSel;
-                }
-                if (instId == s_sortInst && page == s_sortPage && liveSel == s_sortSel && !s_sortName.empty())
-                    sortPrefix = TrFmt(MSTR_SORTING_BY, s_sortName) + " ";
+        std::string curSort = ReadCleanSortName(instId);
+        if (!curSort.empty()) {
+            if (instId != s_sortInst) {
+                s_sortInst = instId; s_sortName = curSort; s_sortPage = -1; s_sortSel = -1;
+            } else if (curSort != s_sortName) {
+                s_sortName = curSort; s_sortPage = page; s_sortSel = liveSel;
             }
+            if (instId == s_sortInst && page == s_sortPage && liveSel == s_sortSel && !s_sortName.empty())
+                sortPrefix = TrFmt(MSTR_SORTING_BY, s_sortName) + " ";
         }
 
         if (pages > 1) {
@@ -8751,6 +9082,7 @@ static void GemModBuild(graph::GraphBuilder& b) {
                           : Tr(MSTR_SCR_ENCHANT_GEM);
         std::string crys = ReadGlobalNumericText("crystal");
         if (!crys.empty() && mode == 2) ctx += TrFmt(MSTR_CONV_HAVE, crys + " " + std::string(Tr(MSTR_RES_CRYSTAL)));
+        ctx = FormatSortedListHeader(EndWithPeriod(ctx), ReadCleanSortName(instId));
     } else if (mode == 0) {
         ctx = Tr(MSTR_SCR_SEL_ENCH_PROP);
     } else {
@@ -8989,6 +9321,7 @@ static void RegisterAltarBlessingsScreen(nav::ScreenManager& mgr) {
 static ListScreenDesc g_notebookScreen;
 
 static bool InputWidgetAlive() {
+    if (g_objIdx_input     >= 0 && GetInstanceId(g_savedSelf, g_savedOther, g_objIdx_input)     > 0) return true;
     if (g_objIdx_inputBig  >= 0 && GetInstanceId(g_savedSelf, g_savedOther, g_objIdx_inputBig)  > 0) return true;
     if (g_objIdx_inputText >= 0 && GetInstanceId(g_savedSelf, g_savedOther, g_objIdx_inputText) > 0) return true;
     return false;
@@ -11443,7 +11776,7 @@ static void SpecSwitchBuild(graph::GraphBuilder& b) {
     if (onPage < 1 || onPage > 30) return;
 
     int curSpecId = (int)ReadGlobalReal("playertype", -1.0);
-    std::string curSpecName = (curSpecId >= 0) ? CallYycScriptString1(g_fn_scr_LangSpec, (double)curSpecId) : std::string();
+    std::string curSpecName = (curSpecId >= 0) ? CallSpecName(curSpecId) : std::string();
     std::string prompt = LczOptionLabel("L_CHOOSE_SPECIALIZATION", "Choose your desired specialization.");
     std::string psLabel = LczOptionLabel("L_SPEC_PLAYSTYLE", "Playstyle");
 
@@ -11454,11 +11787,7 @@ static void SpecSwitchBuild(graph::GraphBuilder& b) {
         graph::NodeVtable vt;
         vt.Announcements.push_back(graph::NodeAnnouncement(
             [specId, curSpecId, psLabel, page, pages]() -> std::string {
-                std::string nm = CallYycScriptString1(g_fn_scr_LangSpec, (double)specId);
-                if (nm.empty()) {
-                    const char* fb = SpecClassByGameId(specId);
-                    if (fb && fb[0]) nm = fb;
-                }
+                std::string nm = CallSpecName(specId);
                 bool isCur = (specId >= 0 && specId == curSpecId);
                 bool isAsc = (specId >= 0 && CallYycScriptReal1(g_fn_scr_SpecIsAscended, (double)specId, 0.0) > 0.5);
                 std::string desc = CallYycScriptString1(g_fn_scr_SpecializationDesc, (double)specId);
@@ -11643,6 +11972,12 @@ static std::string KeyNameE() {
     double vk = GlobalExists("mapE") ? ReadGlobalReal("mapE", -1.0) : -1.0;
     std::string k = (vk >= 0.0) ? CallScrKey(vk) : std::string();
     return k.empty() ? std::string("E") : k;
+}
+
+static std::string KeyNameF() {
+    double vk = GlobalExists("mapF") ? ReadGlobalReal("mapF", -1.0) : -1.0;
+    std::string k = (vk >= 0.0) ? CallScrKey(vk) : std::string();
+    return k.empty() ? std::string("F") : k;
 }
 
 // Shared open-gate: an instance must have existed for 2 frames before the screen claims it
@@ -11961,6 +12296,18 @@ static void StableWithdrawSync(bool immediate) {
     double id = StableWithdrawInstId();
     if (id <= 0) return;
     int mode = (int)ReadInstanceReal(g_savedSelf, g_savedOther, id, "mode", 0.0);
+    int sorting = (int)ReadInstanceReal(g_savedSelf, g_savedOther, id, "sorting", 0.0);
+    static double s_swSortInst = -1;
+    static int    s_swLastSort = -1;
+    if (id != s_swSortInst) { s_swSortInst = id; s_swLastSort = sorting; }
+    else if (!immediate && mode != 2 && sorting != s_swLastSort) {
+        s_swLastSort = sorting;
+        std::string sName = StableSortName(sorting, true);
+        if (!sName.empty()) {
+            std::string msg = TrFmt(MSTR_SORTING_BY, sName);
+            SpeakText(msg.c_str(), /*interrupt=*/true);
+        }
+    }
     Batch3Page p = Batch3ReadPage(id, "critsperpage", "critsonpage");
     std::string nodeId = (p.onPage < 1) ? std::string("stwd:empty")
         : "stwd:" + std::to_string(mode) + ":" + std::to_string(p.page) + ":" + std::to_string(p.sel);
@@ -12323,6 +12670,18 @@ static void BreedingSync(bool immediate) {
     double id = BreedingInstId();
     if (id <= 0) return;
     int stage = BreedingStage(id);
+    int sorting = (int)ReadInstanceReal(g_savedSelf, g_savedOther, id, "sorting", 0.0);
+    static double s_brSortInst = -1;
+    static int    s_brLastSort = -1;
+    if (id != s_brSortInst) { s_brSortInst = id; s_brLastSort = sorting; }
+    else if (!immediate && stage != 3 && sorting != s_brLastSort) {
+        s_brLastSort = sorting;
+        std::string sName = StableSortName(sorting, false);
+        if (!sName.empty()) {
+            std::string msg = TrFmt(MSTR_SORTING_BY, sName);
+            SpeakText(msg.c_str(), /*interrupt=*/true);
+        }
+    }
     std::string nodeId;
     if (stage == 3) {
         int sel = (int)ReadInstanceReal(g_savedSelf, g_savedOther, id, "selected", 1.0);
@@ -12627,6 +12986,14 @@ static void Batch4BuildItemList(Batch4ItemList* L, graph::GraphBuilder& b) {
 static void Batch4SyncItemList(Batch4ItemList* L, bool immediate) {
     double id = Batch3Inst(*L->objIdx);
     if (id <= 0) return;
+    std::string curSort = ReadCleanSortName(id);
+    if (immediate || L->lastSort.empty()) {
+        if (!curSort.empty()) L->lastSort = curSort;
+    } else if (!curSort.empty() && curSort != L->lastSort) {
+        L->lastSort = curSort;
+        std::string msg = TrFmt(MSTR_SORTING_BY, curSort);
+        SpeakText(msg.c_str(), /*interrupt=*/true);
+    }
     Batch4Page p = Batch4ItemPage(id);
     std::string pre = L->idPrefix;
     std::string nodeId = (p.onPage < 1) ? pre + "empty"
@@ -13307,6 +13674,8 @@ struct B5Screen {
     int         pendingFrame = 0;
     int         lastPage = -1;
     int         curPage  = 1;
+    double      lastSortInst = -1;
+    std::string lastSort;
     std::map<std::string, std::string> cache;
     bool        selfIsPopup = false;   // the screen IS the option popup: yield only to obj_message
 };
@@ -13314,6 +13683,18 @@ struct B5Screen {
 static void B5SyncScreen(B5Screen* S, bool immediate) {
     double id = Batch3Inst(*S->objIdx);
     if (id <= 0 || !S->nodeFor) return;
+    std::string curSort = ReadCleanSortName(id);
+    if (id != S->lastSortInst) {
+        S->lastSortInst = id;
+        S->lastSort = curSort;
+    } else if (!immediate && !curSort.empty() && !S->lastSort.empty() && curSort != S->lastSort) {
+        S->lastSort = curSort;
+        S->cache.clear();
+        std::string msg = TrFmt(MSTR_SORTING_BY, curSort);
+        SpeakText(msg.c_str(), /*interrupt=*/true);
+    } else if (S->lastSort.empty() && !curSort.empty()) {
+        S->lastSort = curSort;
+    }
     std::string nodeId = S->nodeFor(S, id);
     if (nodeId.empty()) return;
     if (immediate) {
@@ -13977,7 +14358,7 @@ static void RegisterB5Screen(nav::ScreenManager& mgr, B5Screen* S) {
         double id = Batch3Inst(*S->objIdx);
         if (id > 0) S->build(S, id, b);
     };
-    scr.OnPush   = [S]() { S->synced.clear(); S->pending.clear(); S->cache.clear(); S->lastPage = -1; };
+    scr.OnPush   = [S]() { S->synced.clear(); S->pending.clear(); S->cache.clear(); S->lastPage = -1; S->lastSortInst = -1; S->lastSort.clear(); };
     scr.OnFocus  = [S]() { S->synced.clear(); S->cache.clear(); B5SyncScreen(S, true); };
     scr.OnUpdate = [S]() { B5SyncScreen(S, false); };
     mgr.Register(&scr);
@@ -14459,8 +14840,18 @@ static std::vector<std::string> MacroLines(double id, int slot, bool useInst) {
     RValue arr;
     if (useInst && id > 0 && InstanceVarExists(g_savedSelf, g_savedOther, id, "macrolines") &&
         ReadInstanceArray(id, "macrolines", arr)) {
-        int n = GetArrayLength(arr, 64);
-        for (int i = 0; i < n; i++) {
+        int rawLen = GetArrayLength(arr, 64);
+        int start = 0, end = rawLen;
+        RValue el0;
+        if (rawLen > 0 && ReadArrayElement(arr, 0, el0)) {
+            int k0 = el0.kind & 0x1F;
+            if (k0 == KIND_REAL || k0 == KIND_INT32 || k0 == KIND_INT64) {
+                int cnt = ResolveCountAtZeroLength(rawLen, true, RValueToDouble(el0));
+                start = 1;
+                end = cnt + 1;
+            }
+        }
+        for (int i = start; i < end; i++) {
             RValue el;
             if (!ReadArrayElement(arr, i, el) || (el.kind & 0x1F) != KIND_STRING) continue;
             const char* s = RValueToString(el);
@@ -14549,7 +14940,11 @@ static std::string MacroAssignNode(B5Screen* S, double id) { return MacroListNod
 // Renaming opens the game's text input (the screen yields to it).
 // ------------------------------------------------------------
 static std::string MacroEditorHeader(double id, int mode) {
-    std::string title = StripBrackets(B5Lcz("L_MACRO_HEADER", "Macro Editor"));
+    // L_MACRO_HEADER in ui.csv uses Scribble's escaped bracket syntax ("[[Macro Editor]");
+    // strip brackets on the raw string BEFORE CleanGameText so it isn't eaten as a [...] tag.
+    std::string rawTitle = CallLczRaw("L_MACRO_HEADER");
+    std::string title = rawTitle.empty() ? std::string() : B5Clean(StripBrackets(rawTitle));
+    if (title.empty()) title = Tr(MSTR_MACRO_EDITOR_HDR);
     std::string name = MacroName(MacroSlot(id));
     std::string sub;
     switch (mode) {
@@ -14563,7 +14958,7 @@ static std::string MacroEditorHeader(double id, int mode) {
                  sub = B5Lcz1("L_MACRO_SELECT_CONDITION", "Select a condition to test the creature(s) with in \"{1}\".", name); break;
         default: sub = B5Lcz1("L_MACRO_SELECT_ACTION2", "Select an action if the creature(s) test positively in \"{1}\".", name); break;
     }
-    return EndWithPeriod(title) + " " + EndWithPeriod(sub);
+    return title.empty() ? EndWithPeriod(sub) : (EndWithPeriod(title) + " " + EndWithPeriod(sub));
 }
 
 // Instance list + cursor shown in a picker mode (4..9).
@@ -14577,6 +14972,105 @@ static bool MacroPickerList(int mode, const char*& arr, const char*& sel) {
         case 9: arr = "p333"; sel = "p333selected"; return true;
     }
     return false;
+}
+
+// True active item count of a count-at-0 macro picker array (p1/p2/p22/p3/p33/p333).
+// Supports the full ~747 spells in p33 and ~2,168 traits in p22 without a 200-item cap,
+// and respects arr[0] so cleared/shrunk lists never expose stale tail strings.
+static int MacroPickerCount(double id, const char* arrName) {
+    RValue arr;
+    if (id <= 0 || !InstanceVarExists(g_savedSelf, g_savedOther, id, arrName)) return 0;
+    if (!ReadInstanceArray(id, arrName, arr)) return 0;
+    int rawLen = GetArrayLength(arr, 10000);
+    if (rawLen <= 0) return 0;
+    RValue el0;
+    bool el0Num = false;
+    double el0Val = 0.0;
+    if (ReadArrayElement(arr, 0, el0)) {
+        int k0 = el0.kind & 0x1F;
+        if (k0 == KIND_REAL || k0 == KIND_INT32 || k0 == KIND_INT64) {
+            el0Num = true;
+            el0Val = RValueToDouble(el0);
+        }
+    }
+    return ResolveCountAtZeroLength(rawLen, el0Num, el0Val);
+}
+
+// O(1) picker builder for modes 4..9: emits only the live selected node (as StartKey so mode
+// transitions never double-speak item 1) plus up to 2 recent synced anchor nodes under the
+// same PushContext so Navigator::Tick() keeps path-diff context without repeating the header.
+static void MacroBuildPicker(B5Screen* S, graph::GraphBuilder& b, double id, int mode,
+                             const char* arrName, const std::string& tag, const char* selVar) {
+    static double s_inst = -1.0;
+    static int s_mode = -1;
+    static int s_prevSynced = -1;
+    static int s_curSynced = -1;
+
+    std::string nodePre = std::string(S->prefix) + tag + ":";
+    if (id != s_inst || mode != s_mode) {
+        s_inst = id;
+        s_mode = mode;
+        s_prevSynced = -1;
+        s_curSynced = -1;
+    }
+    if (S->synced.rfind(nodePre, 0) == 0) {
+        const char* numStr = S->synced.c_str() + nodePre.size();
+        if (numStr[0] >= '0' && numStr[0] <= '9') {
+            int syncedIdx = atoi(numStr);
+            if (syncedIdx != s_curSynced) {
+                s_prevSynced = s_curSynced;
+                s_curSynced = syncedIdx;
+            }
+        }
+    }
+
+    int count = MacroPickerCount(id, arrName);
+    if (count < 1) {
+        B5AddStatic(b, nodePre + "empty", Tr(MSTR_NO_OPTIONS));
+        return;
+    }
+    int sel = B6InstInt(id, selVar, 1);
+    if (sel < 1) sel = 1;
+    if (sel > count) sel = count;
+
+    int emit[3] = { sel, s_curSynced, s_prevSynced };
+    int emitCount = 0;
+    int unique[3] = { 0, 0, 0 };
+    for (int k = 0; k < 3; k++) {
+        int idx = emit[k];
+        if (idx < 1 || idx > count) continue;
+        bool dup = false;
+        for (int j = 0; j < emitCount; j++) if (unique[j] == idx) { dup = true; break; }
+        if (!dup) unique[emitCount++] = idx;
+    }
+
+    int* objIdx = S->objIdx;
+    for (int k = 0; k < emitCount; k++) {
+        int idx = unique[k];
+        std::string nodeId = nodePre + std::to_string(idx);
+        graph::NodeVtable vt;
+        vt.SpeaksOwnPosition = true;
+        vt.Announcements.push_back(graph::NodeAnnouncement([objIdx, arrName, idx]() -> std::string {
+            double cid = Batch3Inst(*objIdx);
+            if (cid <= 0) return std::string();
+            int curCount = MacroPickerCount(cid, arrName);
+            std::string t = B6InstArrayText(cid, arrName, idx);
+            std::string pos = (curCount > 1) ? TrPosOf(idx, curCount) : std::string();
+            return FormatMacroPickerRowText(t, curCount, pos);
+        }, graph::kind::Label, /*live=*/true));
+        b.Add(graph::ControlId::Structural(nodeId), vt);
+    }
+}
+
+static std::string MacroPickerNode(B5Screen* S, double id, const char* arrName,
+                                   const std::string& tag, const char* selVar) {
+    std::string nodePre = std::string(S->prefix) + tag + ":";
+    int count = MacroPickerCount(id, arrName);
+    if (count < 1) return nodePre + "empty";
+    int sel = B6InstInt(id, selVar, 1);
+    if (sel < 1) sel = 1;
+    if (sel > count) sel = count;
+    return nodePre + std::to_string(sel);
 }
 
 static void MacroEditorBuild(B5Screen* S, double id, graph::GraphBuilder& b) {
@@ -14611,14 +15105,14 @@ static void MacroEditorBuild(B5Screen* S, double id, graph::GraphBuilder& b) {
             B5AddStatic(b, std::string(S->prefix) + tag + "empty", B5Lcz("L_MACRO_NO_LINES", "This macro doesn't have any lines."));
         }
         for (size_t i = 0; i < lines.size(); i++) {
-            int li = (int)i;
+            int lineNum = (int)i + 1;
             std::string line = lines[i];
-            B5AddRow(S, b, std::string(S->prefix) + tag + std::to_string(i),
-                [li]() { double cid = Batch3Inst(g_objIdx_macroeditor); return cid > 0 && B6InstInt(cid, "lineSelected", -1) == li; },
-                [li, line](bool) { return FormatMacroLine(li + 1, MacroLineText(line)); });
+            B5AddRow(S, b, std::string(S->prefix) + tag + std::to_string(lineNum),
+                [lineNum]() { double cid = Batch3Inst(g_objIdx_macroeditor); return cid > 0 && B6InstInt(cid, "lineSelected", 1) == lineNum; },
+                [lineNum, line](bool) { return FormatMacroLine(lineNum, MacroLineText(line)); });
         }
     } else if (MacroPickerList(mode, arr, sel)) {
-        B6BuildArrayRows(S, b, id, arr, tag, sel);
+        MacroBuildPicker(S, b, id, mode, arr, tag, sel);
     } else {
         B5AddStatic(b, std::string(S->prefix) + tag + "x", Tr(MSTR_MACRO_EDITOR_HDR));
     }
@@ -14633,10 +15127,10 @@ static std::string MacroEditorNode(B5Screen* S, double id) {
     if (mode == 1 || mode == 20) return MacroListNode(S, id, tag);
     if (mode == 2) return B6ArrayNode(S, id, "menuText2", tag, "menuSelected2");
     if (mode == 3) {
-        if (MacroLines(id, MacroSlot(id), true).empty()) return std::string(S->prefix) + tag + "empty";
-        return std::string(S->prefix) + tag + std::to_string(B6InstInt(id, "lineSelected", 0));
+        std::vector<std::string> lines = MacroLines(id, MacroSlot(id), true);
+        return MacroLineNodeId(S->prefix, tag, B6InstInt(id, "lineSelected", 1), lines.size());
     }
-    if (MacroPickerList(mode, arr, sel)) return B6ArrayNode(S, id, arr, tag, sel);
+    if (MacroPickerList(mode, arr, sel)) return MacroPickerNode(S, id, arr, tag, sel);
     return std::string(S->prefix) + tag + "x";
 }
 
@@ -14735,10 +15229,7 @@ static std::string B7ScriptText1(YYGML_ScriptFn fn, double v) {
 }
 
 static std::string B7SortHeader(double id, const std::string& prompt) {
-    std::string out = EndWithPeriod(prompt);
-    std::string sort = B5InstText(id, "sortname");
-    if (!sort.empty()) out += " " + EndWithPeriod(StripBrackets(sort));
-    return out;
+    return FormatSortedListHeader(EndWithPeriod(prompt), ReadCleanSortName(id));
 }
 
 static int B7DsListSize(double listId) {
@@ -14795,8 +15286,7 @@ static std::string ApplySkinRow(B5Screen*, double id, const Batch4Page& p, int s
 static bool ApplySkinYield() { return Batch3Inst(g_objIdx_doskin) > 0; }
 
 static void ApplySkinBuild(B5Screen* S, double id, graph::GraphBuilder& b) {
-    b.PushContext(B7SortHeader(id, B5Lcz("L_SKIN_CHOOSE_SKIN", "Select a skin to apply to one of your creatures.")) +
-                  " " + std::string(Tr(MSTR_HINT_PRESS_F_SORT)));
+    b.PushContext(B7SortHeader(id, B5Lcz("L_SKIN_CHOOSE_SKIN", "Select a skin to apply to one of your creatures.")));
     B5BuildPaged(S, b, id, ApplySkinPage(id), "itemselected", "page", Tr(MSTR_NO_SKINS), ApplySkinRow);
     b.PopContext();
 }
@@ -15574,7 +16064,23 @@ static void RegisterListScreens(nav::ScreenManager& mgr) {
     RegisterListScreen(mgr, &g_anointmentsScreen);
     RegisterListScreen(mgr, &g_masteryScreen);
     RegisterListScreen(mgr, &g_achieveFilterScreen);
+    g_codexScreen.countFn = CodexPageCount;   // exact synchronous count from chaps[0] (handles 0-result searches cleanly)
     RegisterListScreen(mgr, &g_codexScreen);
+    // Layer 28 modal shield while obj_input / obj_input_big / obj_input_text is open:
+    // keeps underlying kernel screens (e.g. obj_codex, obj_menu) quiet without dropping their
+    // ownership to legacy B-scan, and holds 2 frames on close so Step_0/Draw_64 settle search results.
+    static nav::Screen g_inputWidgetScreen;
+    g_inputWidgetScreen.ScreenName     = "";
+    g_inputWidgetScreen.Layer          = 28;
+    g_inputWidgetScreen.KeepStateOnPop = false;
+    g_inputWidgetScreen.IsActive       = []() -> bool {
+        static int s_holdFrames = 0;
+        if (InputWidgetAlive()) { s_holdFrames = 2; return true; }
+        if (s_holdFrames > 0)   { s_holdFrames--;   return true; }
+        return false;
+    };
+    g_inputWidgetScreen.Build          = [](graph::GraphBuilder&) {};
+    mgr.Register(&g_inputWidgetScreen);
     g_blessingScreen.itemFn = BlessingItem;   // row-indexed reads: no label-ahead-of-cursor lag
     RegisterListScreen(mgr, &g_blessingScreen);
     RegisterAltarBlessingsScreen(mgr);
@@ -16244,7 +16750,7 @@ static DetailSections CollectActiveDetailSections() {
             std::string name = ReadPagedArrayEntry(id, "menuText", page < 1 ? 1 : page, per < 1 ? 18 : per, sel < 1 ? 1 : sel);
             ds.Set(1, Tr(MSTR_DSEC_DESCRIPTION), rstr);
             ds.Set(2, Tr(MSTR_DSEC_QUANTITY),    std::string());
-            ds.Set(3, Tr(MSTR_DSEC_COST),        GemCraftHeader(id));
+            ds.Set(3, Tr(MSTR_DSEC_COST),        GemCraftCostText());
             ds.Set(4, Tr(MSTR_DSEC_NAME),        !name.empty() ? name : rstr);
         }
         return ds;
@@ -19468,24 +19974,46 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
                     if (!text) text = "";
                     if (s_itTrackedObj != itObj) {
                         // Just became active — baseline and announce text-input entry so the player
-                        // knows they are typing in a text box (e.g. obj_input_big in Notebook).
+                        // knows they are typing in a text box (e.g. obj_input_big in Notebook, obj_input in Codex Search).
                         s_itTrackedObj = itObj;
                         strncpy(g_lastInputFieldText, text, sizeof(g_lastInputFieldText) - 1);
                         g_lastInputFieldText[sizeof(g_lastInputFieldText) - 1] = '\0';
-                        if (g_objIdx_inputBig >= 0) {
-                            double bigId = GetInstanceId(self, other, g_objIdx_inputBig);
-                            if (bigId > 0) {
-                                const char* pr = ReadInstanceString(self, other, bigId, "desc");
-                                if (!pr || !pr[0]) pr = ReadInstanceString(self, other, bigId, "prompt");
-                                std::string intro = (pr && pr[0]) ? std::string(pr) : std::string(Tr(MSTR_TEXT_INPUT_PROMPT));
-                                // Trim whitespace-only initial buffer (" ")
-                                const char* t = text;
-                                while (*t == ' ') t++;
-                                if (*t) {
-                                    if (intro.back() != '.' && intro.back() != '!' && intro.back() != '?') intro += ".";
-                                    intro += " " + TrFmt(MSTR_CURRENT_TEXT, std::string(t));
+                        double wrapId = -1;
+                        bool isRegularInput = false;
+                        if (g_objIdx_inputBig >= 0) wrapId = GetInstanceId(self, other, g_objIdx_inputBig);
+                        if (wrapId <= 0 && g_objIdx_input >= 0) {
+                            wrapId = GetInstanceId(self, other, g_objIdx_input);
+                            if (wrapId > 0) isRegularInput = true;
+                        }
+                        if (wrapId > 0) {
+                            const char* pr = ReadInstanceString(self, other, wrapId, "desc");
+                            if (!pr || !pr[0]) pr = ReadInstanceString(self, other, wrapId, "prompt");
+                            std::string intro;
+                            if (pr && pr[0]) {
+                                const char* sub = SubstitutePlaceholders(pr);
+                                char cbuf[512];
+                                CleanTextForSpeech(sub ? sub : pr, cbuf, sizeof(cbuf));
+                                intro = cbuf[0] ? std::string(cbuf) : std::string(Tr(MSTR_TEXT_INPUT_PROMPT));
+                            } else {
+                                intro = std::string(Tr(MSTR_TEXT_INPUT_PROMPT));
+                            }
+                            // Trim whitespace-only initial buffer (" ")
+                            const char* t = text;
+                            while (*t == ' ') t++;
+                            if (*t) {
+                                if (intro.back() != '.' && intro.back() != '!' && intro.back() != '?') intro += ".";
+                                intro += " " + TrFmt(MSTR_CURRENT_TEXT, std::string(t));
+                            }
+                            SpeakText(intro.c_str(), true);
+                            if (isRegularInput) {
+                                g_activeInputObjIdx = g_objIdx_input;
+                                g_activeInputInstId = wrapId;
+                                g_lastInputText[0] = '\0';
+                                const char* strVal = ReadInstanceString(self, other, wrapId, "str");
+                                if (strVal && strVal[0]) {
+                                    strncpy(g_lastInputText, strVal, sizeof(g_lastInputText) - 1);
+                                    g_lastInputText[sizeof(g_lastInputText) - 1] = '\0';
                                 }
-                                SpeakText(intro.c_str(), true);
                             }
                         }
                     } else if (strcmp(text, g_lastInputFieldText) != 0) {
@@ -19881,7 +20409,8 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
                     } else if (state == 2) {
                         int instab = (int)ReadInstanceReal(self, other, g_realmSelInstId, "instability", 0);
                         g_realmSelLastInstab = instab;
-                        std::string msg = TrFmt(MSTR_RS_INSTABILITY_LBL, std::to_string(instab), std::to_string(instab)) + ".";
+                        std::string msg = TrFmt(MSTR_RS_INSTABILITY_LBL, std::to_string(instab), std::to_string(instab))
+                                        + ". " + std::string(Tr(MSTR_HINT_F_REROLL_PROPS));
                         SpeakText(msg.c_str());
                         DebugLog("[REALM] Entered instability=%d", instab);
                     }
@@ -20290,7 +20819,7 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
                         // 1. Check for input field (obj_input pattern: has BOTH "desc" AND "str")
                         const char* descText = ReadInstanceString(self, other, instId, "desc");
                         bool hasStr = InstanceVarExists(self, other, instId, "str");
-                        if (descText && descText[0] && hasStr) {
+                        if (descText && descText[0] && hasStr && g_activeInputInstId != instId) {
                             g_activeInputObjIdx = objIdx;
                             g_activeInputInstId = instId;
                             g_lastInputText[0] = '\0';

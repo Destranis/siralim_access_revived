@@ -1477,7 +1477,7 @@ static inline std::string FormatLevelMatchHeader(
 {
     std::string out = title.empty() ? std::string(Tr(MSTR_LM_CHOOSE_TITLE)) : title;
     if (!sortName.empty()) {
-        out += " " + TrFmt(MSTR_SORTING_BY, sortName);
+        out += " " + TrFmt(MSTR_SORTING_BY, sortName) + " " + std::string(Tr(MSTR_HINT_PRESS_F_SORT));
     }
     if (!powerStr.empty()) {
         out += " " + std::string(Tr(MSTR_RES_POWER)) + ": " + FormatRewardNumber(powerStr) + ".";
@@ -1657,12 +1657,92 @@ static inline std::string FormatPagePrefix(int page, int totalPages, bool includ
     return TrPageOf(page, totalPages) + ". ";
 }
 
-// Header shared by the sortable Menagerie lists: "<prompt> Sorting by: <sort>."
+// Clean a live .sortname string from Siralim Ultimate (which may be a bare label like "Name",
+// or a Scribble-bracketed L_FILTER_SORTINGBY string like "Sorting By: [[Name]").
+// Returns the clean sort criterion (e.g. "Name") without brackets or redundant "Sorting By:" prefix.
+static inline std::string CleanSortNameText(const std::string& raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (char c : raw) {
+        if (c != '[' && c != ']') out += c;
+    }
+    // Trim leading/trailing whitespace and trailing periods
+    size_t a = 0;
+    while (a < out.size() && (out[a] == ' ' || out[a] == '\t' || out[a] == '\r' || out[a] == '\n')) a++;
+    size_t b = out.size();
+    while (b > a && (out[b - 1] == ' ' || out[b - 1] == '\t' || out[b - 1] == '\r' || out[b - 1] == '\n' || out[b - 1] == '.')) b--;
+    out = out.substr(a, b - a);
+    // Strip a leading "Sorting By:" / "Sorting by:" prefix (or localized L_FILTER_SORTINGBY up to ':')
+    // when the string came from lcz("L_FILTER_SORTINGBY", val).
+    auto eqPrefixCI = [](const std::string& s, const char* pre) -> bool {
+        size_t n = strlen(pre);
+        if (s.size() < n) return false;
+        for (size_t i = 0; i < n; i++) {
+            char c1 = s[i]; if (c1 >= 'A' && c1 <= 'Z') c1 = (char)(c1 - 'A' + 'a');
+            char c2 = pre[i]; if (c2 >= 'A' && c2 <= 'Z') c2 = (char)(c2 - 'A' + 'a');
+            if (c1 != c2) return false;
+        }
+        return true;
+    };
+    if (eqPrefixCI(out, "sorting by:")) {
+        out = out.substr(11);
+        size_t p = 0;
+        while (p < out.size() && out[p] == ' ') p++;
+        out = out.substr(p);
+    }
+    return out;
+}
+
+// Action of the F key (KeyPress_70) in obj_codex, verified from obj_codex_KeyPress_70:
+//   0 = none, 1 = Search (cid 17 Spells or 18 Traits), 2 = Sort (cid 20 Skins).
+static inline int CodexFActionKind(int cid) {
+    if (cid == 17 || cid == 18) return 1;
+    if (cid == 20) return 2;
+    return 0;
+}
+
+// Compute how many items appear on 1-based `page` of obj_codex given chaps[0] total count
+// and itemsperpage. Returns 0 when totalCount <= 0 (empty search result).
+static inline int CodexPageItemCount(int totalCount, int page, int perPage) {
+    if (totalCount <= 0) return 0;
+    if (page < 1) page = 1;
+    if (perPage < 1) perPage = 19;
+    int start = (page - 1) * perPage;
+    if (start >= totalCount) return 0;
+    int rem = totalCount - start;
+    return rem < perPage ? rem : perPage;
+}
+
+// Compute the 1-based array index into obj_specchoose's items_basic / items_advanced
+// given 1-based pageSelected, itemsperpage, and 1-based itemSelected on that page.
+static inline int SpecPagedArrayIndex(int page, int perPage, int sel) {
+    if (page < 1) page = 1;
+    if (perPage < 1) perPage = 17;
+    if (sel < 1) sel = 1;
+    return (page - 1) * perPage + sel;
+}
+
+// Header for specialization selection (obj_specchoose): tells the player whether Basic or Advanced
+// specializations are currently shown and what pressing F does.
+static inline std::string FormatSpecChooserHeader(bool advanced, const std::string& keyF,
+                                                  const std::string& toggleLabel) {
+    std::string listKind = advanced ? std::string(Tr(MSTR_SPEC_ADVANCED_LIST))
+                                    : std::string(Tr(MSTR_SPEC_BASIC_LIST));
+    std::string out = std::string(Tr(MSTR_CHOOSE_SPEC)) + ", " + listKind + ".";
+    std::string k = keyF.empty() ? std::string("F") : keyF;
+    if (!toggleLabel.empty()) {
+        out += " " + TrFmt(MSTR_PRESS_KEY_TO, k, toggleLabel) + ".";
+    }
+    return out;
+}
+
+// Header shared by sortable lists: "<prompt> Sorting by: <sort>. Press F to change sorting."
 static inline std::string FormatSortedListHeader(const std::string& prompt, const std::string& sortName) {
     std::string out = prompt;
-    if (!sortName.empty()) {
+    std::string cleanSort = CleanSortNameText(sortName);
+    if (!cleanSort.empty()) {
         if (!out.empty()) out += " ";
-        out += TrFmt(MSTR_SORTING_BY, sortName);
+        out += TrFmt(MSTR_SORTING_BY, cleanSort) + " " + std::string(Tr(MSTR_HINT_PRESS_F_SORT));
     }
     return out;
 }
@@ -2050,6 +2130,48 @@ static inline std::string StripBrackets(const std::string& s) {
     std::string out;
     for (char c : s) if (c != '[' && c != ']') out += c;
     return out;
+}
+
+// Resolve the active item count of a count-at-0 GameMaker array (arr[0] = count, arr[1..count] = items),
+// such as obj_macroeditor's p1/p2/p22/p3/p33/p333 and macrolines.
+// obj_macroeditor clears p22/p33/p333 by setting arr[0] = 0 without shrinking the backing array,
+// so using arr[0] prevents both truncation at 200 (747 spells, 2168 traits) and stale tail items.
+static inline int ResolveCountAtZeroLength(int rawArrayLen, bool elem0IsNumber, double elem0Value) {
+    if (rawArrayLen <= 0) return 0;
+    if (elem0IsNumber) {
+        int c = (int)elem0Value;
+        if (c <= 0) return 0;
+        int maxValid = rawArrayLen - 1;
+        return c < maxValid ? c : maxValid;
+    }
+    return rawArrayLen;
+}
+
+// Format one macro picker row with its own "i of N" position. Strips any trailing comma left on
+// condition clauses ("has > X% Health," -> "has > X% Health.") so screen readers don't hear ",.,".
+static inline std::string FormatMacroPickerRowText(const std::string& raw, int count,
+                                                   const std::string& posOfText) {
+    std::string trimmed = raw;
+    while (!trimmed.empty() && (trimmed.back() == ' ' || trimmed.back() == '\n' || trimmed.back() == '\r'))
+        trimmed.pop_back();
+    if (!trimmed.empty() && trimmed.back() == ',')
+        trimmed.pop_back();
+    std::string out = EndWithPeriod(trimmed);
+    if (count > 1 && !posOfText.empty()) {
+        if (!out.empty()) out += ", " + posOfText;
+        else out = posOfText;
+    }
+    return out;
+}
+
+// Node ID for obj_macroeditor mode 3 (Remove Line / Move Up / Move Down): lineSelected is 1-based.
+static inline std::string MacroLineNodeId(const std::string& prefix, const std::string& tag,
+                                          int lineSelected, size_t lineCount) {
+    if (lineCount == 0) return prefix + tag + "empty";
+    int sel = lineSelected;
+    if (sel < 1) sel = 1;
+    if (sel > (int)lineCount) sel = (int)lineCount;
+    return prefix + tag + std::to_string(sel);
 }
 
 // ------------------------------------------------------------

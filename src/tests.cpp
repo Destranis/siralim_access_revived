@@ -3533,7 +3533,7 @@ TEST(batch2_reorder_formatting) {
 
 TEST(batch2_levelmatch_formatting_and_affordability) {
     std::string lh = FormatLevelMatchHeader("Choose a creature to level up.", "Level", "15000.00", 120);
-    ASSERT_STR_EQ(lh.c_str(), "Choose a creature to level up. Sorting by: Level. Power: 15000. Max level: 120.");
+    ASSERT_STR_EQ(lh.c_str(), "Choose a creature to level up. Sorting by: Level. Press F to change sorting. Power: 15000. Max level: 120.");
 
     std::string lc = FormatLevelMatchCreatureEntry(
         "Magma Golem", 45, "Chaos", "Golem", "Brave (+Attack, -Defense)",
@@ -3584,7 +3584,7 @@ TEST(batch3_template_and_bracket_numbers) {
     { std::string _b3s3 = FormatBracketNumbers("Summon [5] of these creatures."); ASSERT_STR_EQ(_b3s3.c_str(),  "Summon 5 of these creatures."); }
     { std::string _b3s4 = FormatBracketNumbers("[c_red]Keep [icon] tags["); ASSERT_STR_EQ(_b3s4.c_str(),  "[c_red]Keep [icon] tags["); }
     { std::string _b3s5 = FormatBracketNumbers("[12][3]"); ASSERT_STR_EQ(_b3s5.c_str(),  "123"); }
-    { std::string _b3s6 = FormatSortedListHeader("Select a creature.", "Level"); ASSERT_STR_EQ(_b3s6.c_str(),  "Select a creature. Sorting by: Level."); }
+    { std::string _b3s6 = FormatSortedListHeader("Select a creature.", "Level"); ASSERT_STR_EQ(_b3s6.c_str(),  "Select a creature. Sorting by: Level. Press F to change sorting."); }
     { std::string _b3s7 = FormatSortedListHeader("Select a creature.", ""); ASSERT_STR_EQ(_b3s7.c_str(),  "Select a creature."); }
 }
 
@@ -4489,10 +4489,20 @@ TEST(mono_leg_steps_turn_tones_and_direction_formatting) {
     ASSERT(f3 > 0.0 && f2 > f3 && f1 > f2);
     ASSERT(TurnWarningToneFreq(0, true) == 0.0);
 
-    // No warning tones when approaching final destination (hasNextTurn == false)
-    ASSERT(TurnWarningToneFreq(3, false) == 0.0);
-    ASSERT(TurnWarningToneFreq(2, false) == 0.0);
-    ASSERT(TurnWarningToneFreq(1, false) == 0.0);
+    // Same 3-step ascending countdown tones play when approaching the final destination too
+    ASSERT(TurnWarningToneFreq(4, false) == 0.0);
+    ASSERT(TurnWarningToneFreq(3, false) == f3);
+    ASSERT(TurnWarningToneFreq(2, false) == f2);
+    ASSERT(TurnWarningToneFreq(1, false) == f1);
+    ASSERT(TurnWarningToneFreq(0, false) == 0.0);
+
+    // Arrival messages put "Face <direction>" at the beginning in both Stereo and Mono modes
+    ASSERT_STR_EQ(TrFmt(MSTR_POI_ARRIVED_STAND_FACE, "Sabon", "north").c_str(),
+                  "Face north and interact. Arrived at Sabon");
+    ASSERT_STR_EQ(TrFmt(MSTR_POI_ARRIVED_FACE, "Sabon", "east").c_str(),
+                  "Face east to interact. Arrived at Sabon");
+    ASSERT_STR_EQ(TrFmt(MSTR_POI_ARRIVED_ONLY_FACE, "west").c_str(),
+                  "Face west. Arrived");
 
     // Stereo vs Mono direction prompt formatting
     ASSERT_STR_EQ(FormatGuideDirectionSpoken("south", 4, false).c_str(), "Go south");
@@ -5129,6 +5139,101 @@ TEST(gamepad_right_stick_virtual_buttons) {
     ASSERT(ParseGamepadBinding("LT+RStickDown", g)); ASSERT_INT_EQ(g.button, GP_RSTICK_DOWN); ASSERT(g.mod);
 }
 
+TEST(macro_editor_count_at_zero_picker_and_line_nodes) {
+    // Full spell list (747 spells) and trait list (2,168 traits) are not capped at 200.
+    ASSERT_INT_EQ(ResolveCountAtZeroLength(748, true, 747.0), 747);
+    ASSERT_INT_EQ(ResolveCountAtZeroLength(2169, true, 2168.0), 2168);
+    // Cleared array (arr[0] = 0 while backing capacity remains 2169) returns 0, no stale tail.
+    ASSERT_INT_EQ(ResolveCountAtZeroLength(2169, true, 0.0), 0);
+    // Shrunk array (e.g. Health % 10 items reusing a 2169-element Trait array) returns 10.
+    ASSERT_INT_EQ(ResolveCountAtZeroLength(2169, true, 10.0), 10);
+    // Out-of-bounds arr[0] clamps to rawArrayLen - 1.
+    ASSERT_INT_EQ(ResolveCountAtZeroLength(50, true, 999.0), 49);
+    // 0-based non-numeric fallback returns rawArrayLen.
+    ASSERT_INT_EQ(ResolveCountAtZeroLength(12, false, 0.0), 12);
+    ASSERT_INT_EQ(ResolveCountAtZeroLength(0, true, 5.0), 0);
+
+    // Picker row formatting: strips trailing condition comma and appends "i of N" when count > 1.
+    ASSERT_STR_EQ(FormatMacroPickerRowText("cast Absolute Corruption on", 747, "1 of 747").c_str(),
+                  "cast Absolute Corruption on., 1 of 747");
+    ASSERT_STR_EQ(FormatMacroPickerRowText("has > X% Health,", 37, "1 of 37").c_str(),
+                  "has > X% Health., 1 of 37");
+    ASSERT_STR_EQ(FormatMacroPickerRowText("defend", 1, "1 of 1").c_str(),
+                  "defend.");
+
+    // Raw L_MACRO_HEADER Scribble escaped bracket unwrapping ("[[Macro Editor]" -> "Macro Editor").
+    ASSERT_STR_EQ(StripBrackets("[[Macro Editor]").c_str(), "Macro Editor");
+    ASSERT_STR_EQ(StripBrackets("Makro-Editor").c_str(), "Makro-Editor");
+
+    // Mode 3 (Remove Line / Move Up / Move Down) uses 1-based lineSelected.
+    ASSERT_STR_EQ(MacroLineNodeId("medit:", "m3:", 1, 0).c_str(), "medit:m3:empty");
+    ASSERT_STR_EQ(MacroLineNodeId("medit:", "m3:", 1, 3).c_str(), "medit:m3:1");
+    ASSERT_STR_EQ(MacroLineNodeId("medit:", "m3:", 3, 3).c_str(), "medit:m3:3");
+    ASSERT_STR_EQ(MacroLineNodeId("medit:", "m3:", 9, 3).c_str(), "medit:m3:3");
+    ASSERT_STR_EQ(MacroLineNodeId("medit:", "m3:", 0, 3).c_str(), "medit:m3:1");
+}
+
+TEST(sort_headers_clean_sortname_and_spec_chooser_f_hints) {
+    // CleanSortNameText unwraps L_FILTER_SORTINGBY Scribble brackets and avoids double "Sorting by:" prefix.
+    ASSERT_STR_EQ(CleanSortNameText("Name").c_str(), "Name");
+    ASSERT_STR_EQ(CleanSortNameText("Sorting By: [[Class]").c_str(), "Class");
+    ASSERT_STR_EQ(CleanSortNameText("sorting by: Tier.").c_str(), "Tier");
+    ASSERT_STR_EQ(CleanSortNameText("").c_str(), "");
+
+    // FormatSortedListHeader works with both bare names and raw L_FILTER_SORTINGBY strings.
+    ASSERT_STR_EQ(FormatSortedListHeader("Shop.", "Sorting By: [[Cost]").c_str(),
+                  "Shop. Sorting by: Cost. Press F to change sorting.");
+    ASSERT_STR_EQ(FormatSortedListHeader("", "Race").c_str(),
+                  "Sorting by: Race. Press F to change sorting.");
+
+    // FormatSpecChooserHeader announces Basic vs Advanced list and the F toggle action.
+    ASSERT_STR_EQ(FormatSpecChooserHeader(false, "F", "Show Advanced Specs").c_str(),
+                  "Choose your specialization, Basic Specializations. Press F to Show Advanced Specs.");
+    ASSERT_STR_EQ(FormatSpecChooserHeader(true, "F", "Show Basic Specs").c_str(),
+                  "Choose your specialization, Advanced Specializations. Press F to Show Basic Specs.");
+
+    // SpecPagedArrayIndex maps Page 1 (1..17) and Page 2 (18..26) of items_advanced accurately.
+    ASSERT_INT_EQ(SpecPagedArrayIndex(1, 17, 1),  1);
+    ASSERT_INT_EQ(SpecPagedArrayIndex(1, 17, 17), 17);
+    ASSERT_INT_EQ(SpecPagedArrayIndex(2, 17, 1),  18);
+    ASSERT_INT_EQ(SpecPagedArrayIndex(2, 17, 9),  26);
+
+    // CodexFActionKind: Search only on cid 17/18, Sort only on cid 20, none elsewhere.
+    ASSERT_INT_EQ(CodexFActionKind(17), 1);
+    ASSERT_INT_EQ(CodexFActionKind(18), 1);
+    ASSERT_INT_EQ(CodexFActionKind(20), 2);
+    ASSERT_INT_EQ(CodexFActionKind(1),  0);
+    ASSERT_INT_EQ(CodexFActionKind(19), 0);
+    ASSERT_INT_EQ(CodexFActionKind(-1), 0);
+
+    // CodexPageItemCount computes exact synchronous page counts from chaps[0] (0 => no results).
+    ASSERT_INT_EQ(CodexPageItemCount(0,  1, 19), 0);
+    ASSERT_INT_EQ(CodexPageItemCount(1,  1, 19), 1);
+    ASSERT_INT_EQ(CodexPageItemCount(17, 1, 19), 17);
+    ASSERT_INT_EQ(CodexPageItemCount(45, 1, 19), 19);
+    ASSERT_INT_EQ(CodexPageItemCount(45, 2, 19), 19);
+    ASSERT_INT_EQ(CodexPageItemCount(45, 3, 19), 7);
+    ASSERT_INT_EQ(CodexPageItemCount(45, 4, 19), 0);
+
+    // Verify all new F-key hints and fixed F cancel strings are populated across all 15 languages.
+    const ModStrId kIds[] = {
+        MSTR_SPEC_ADVANCED_LIST, MSTR_SPEC_BASIC_LIST,
+        MSTR_HINT_F_UNATTUNE, MSTR_HINT_F_COPY_HIST, MSTR_HINT_F_REROLL_PROPS,
+        MSTR_PRESS_E_CANCEL, MSTR_PRESS_E_CANCEL_P, MSTR_PRESS_E_CANCEL_B
+    };
+    for (int lang = 0; lang < MOD_LANG_COUNT; lang++) {
+        SetModLanguageIndex(lang);
+        for (ModStrId id : kIds) {
+            const char* s = Tr(id);
+            ASSERT(s && s[0]);
+        }
+    }
+    SetModLanguageIndex(0);
+    ASSERT(strstr(Tr(MSTR_PRESS_E_CANCEL), "F") != nullptr);
+    ASSERT(strstr(Tr(MSTR_PRESS_E_CANCEL_P), "F") != nullptr);
+    ASSERT(strstr(Tr(MSTR_PRESS_E_CANCEL_B), "F") != nullptr);
+}
+
 int main() {
     printf("=== Siralim Ultimate Accessibility Proxy Tests ===\n\n");
 
@@ -5499,6 +5604,12 @@ int main() {
     RUN_TEST(gamepad_help_text_and_i18n_placeholders);
     RUN_TEST(gamepad_menu_hold_paces_held_directions_only_in_menus);
     RUN_TEST(gamepad_right_stick_virtual_buttons);
+
+    printf("\n[Macro Editor Picker Lists & 1-Based Lines]\n");
+    RUN_TEST(macro_editor_count_at_zero_picker_and_line_nodes);
+
+    printf("\n[Universal Sorting & F-Key Screen Hints]\n");
+    RUN_TEST(sort_headers_clean_sortname_and_spec_chooser_f_hints);
 
     printf("\n=== Results: %d/%d passed", g_testsPassed, g_testsRun);
     if (g_testsFailed > 0) {

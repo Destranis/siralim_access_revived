@@ -1482,7 +1482,8 @@ static void UpdateGuide(CInstance* self, CInstance* other) {
             double toneFreq = TurnWarningToneFreq(legSteps, hasNextTurn);
             if (toneFreq > 0.0) {
                 RequestBeaconTurnTone(toneFreq);
-                DebugLog("Guide turn-tone -> %.1fHz (steps=%d before turn)", toneFreq, legSteps);
+                DebugLog("Guide turn-tone -> %.1fHz (steps=%d before %s)",
+                         toneFreq, legSteps, hasNextTurn ? "turn" : "arrival");
             }
         }
     }

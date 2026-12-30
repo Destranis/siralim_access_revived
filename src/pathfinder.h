@@ -400,14 +400,13 @@ static int ExtractNextWaypointIndex(const std::vector<PathTile>& path, WalkableF
 }
 
 // Ascending tone frequencies (Hz) for Mono / Turn Tones beacon mode.
-// Plays strictly before turns (hasNextTurn == true) at 3, 2, and 1 steps remaining.
-// Returns 0.0 when no tone should play (straightaways > 3 steps or final leg to destination).
-static inline double TurnWarningToneFreq(int stepsToTurn, bool hasNextTurn) {
-    if (!hasNextTurn) return 0.0;
+// Plays at 3, 2, and 1 steps remaining before each turn and before arrival at the destination.
+// Returns 0.0 when no tone should play (straightaways > 3 steps or <= 0 steps).
+static inline double TurnWarningToneFreq(int stepsToTurn, bool /*hasNextTurn*/) {
     switch (stepsToTurn) {
-        case 3: return 440.0;   // A4 — 3 steps before turn
-        case 2: return 587.33;  // D5 — 2 steps before turn
-        case 1: return 783.99;  // G5 — 1 step before turn
+        case 3: return 440.0;   // A4 — 3 steps before turn or arrival
+        case 2: return 587.33;  // D5 — 2 steps before turn or arrival
+        case 1: return 783.99;  // G5 — 1 step before turn or arrival
         default: return 0.0;
     }
 }
