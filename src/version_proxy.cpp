@@ -1969,6 +1969,7 @@ static int g_objIdx_anointments = -1;           // obj_anointments (Character ->
 static int g_objIdx_mastery = -1;               // obj_mastery (Character -> Mastery: race kills + itemsonpage)
 static int g_objIdx_lasthistory = -1;           // obj_lasthistory (Main Menu -> Battle History: global.last_history ds_list)
 static int g_objIdx_history = -1;               // obj_history (In-Battle Combat History: obj_battlecontroller.history_list ds_list)
+static int g_objIdx_notifications = -1;         // obj_notifications (Notifications overlay: F or Menu -> global.notifications)
 static int g_objIdx_inspect = -1;               // obj_inspect (In-Battle creature inspection sheet)
 static int g_objIdx_battletargetselector = -1;  // obj_battletargetselector (In-Battle target/inspect selector)
 static int g_objIdx_Control = -1;               // obj_Control (Realm controller — holds realm god .name)
@@ -7258,6 +7259,224 @@ static void RegisterHistoryScreen(nav::ScreenManager& mgr) {
     g_historyScreen.OnFocus    = []() { HistorySync(true); };
     g_historyScreen.OnUpdate   = []() { HistorySync(false); };
     mgr.Register(&g_historyScreen);
+}
+
+// --- Notifications Overlay (obj_notifications) -----------------------------
+// Verified from obj_notifications_Create_0/Destroy_0/Draw_64/KeyPress_70/KeyPress_81,
+// scr_NotificationAdd, and scr_NotificationText in SiralimUltimate.exe:
+//  - Opened via F (obj_player_KeyPress_70) or Escape Menu -> Notifications; closed via F or Q.
+//  - global.notifications is a count-at-0 array (capped at 23): [1] = newest, [N] = oldest.
+//  - Each entry is an obj_notification instance with .datetime and .read (0=unread, 1=read).
+//  - Draw_64 displays all entries at once with no game cursor; we provide a 1..N virtual cursor
+//    starting at 1 (newest) with Up/Down/W/S, Left/Right/PgUp/PgDn (-/+5), Home/End, Space, and D-pad.
+static nav::Screen g_notificationsScreen;
+static int         g_notifCurIdx       = 0;
+static int         g_notifHeldKey      = 0;
+static int         g_notifHoldFrames   = 0;
+static bool        g_notifIgnoreHeld   = false;
+
+static bool NotificationInstAlive(double instId) {
+    if (instId <= 100000.0 || !g_fn_instance_exists || !g_savedSelf || !g_savedOther) return false;
+    RValue exArg; MakeRealRValue(&exArg, instId);
+    RValue exRes; memset(&exRes, 0, sizeof(exRes));
+    g_fn_instance_exists(exRes, g_savedSelf, g_savedOther, 1, &exArg);
+    return RValueToDouble(exRes) > 0.5;
+}
+
+static int NotificationsCount() {
+    if (!g_navEnabled || !g_fn_variable_global_get) return 0;
+    int n = (int)ReadGlobalArrayReal("notifications", 0, 0.0);
+    return (n > 0 && n <= 100) ? n : 0;
+}
+
+static int NotificationsUnreadCount(int count) {
+    int unread = 0;
+    for (int i = 1; i <= count; i++) {
+        double id = ReadGlobalArrayReal("notifications", i, -1.0);
+        if (NotificationInstAlive(id) &&
+            ReadInstanceReal(g_savedSelf, g_savedOther, id, "read", 1.0) < 0.5) {
+            unread++;
+        }
+    }
+    return unread;
+}
+
+static std::string NotificationsEmptyText() {
+    std::string raw = CallLczRaw("L_NOTIFICATIONS_NONE");
+    if (!raw.empty()) {
+        char cleaned[512];
+        CleanTextForSpeech(raw.c_str(), cleaned, sizeof(cleaned));
+        if (cleaned[0]) return std::string(cleaned);
+    }
+    return std::string("You don't have any notifications!");
+}
+
+static std::string NotificationsReadEntry(int idx1Based) {
+    if (idx1Based < 1) return std::string();
+    double id = ReadGlobalArrayReal("notifications", idx1Based, -1.0);
+    if (!NotificationInstAlive(id)) return std::string();
+    RValue rv; MakeRealRValue(&rv, id);
+    std::string body = g_fn_scr_NotificationText
+        ? CallInvItemScript(g_fn_scr_NotificationText, rv)
+        : std::string();
+    const char* dtRaw = ReadInstanceString(g_savedSelf, g_savedOther, id, "datetime");
+    std::string dt = dtRaw ? std::string(dtRaw) : std::string();
+    bool isUnread = (ReadInstanceReal(g_savedSelf, g_savedOther, id, "read", 1.0) < 0.5);
+    std::string newLbl = CallLczRaw("L_FILTER_NEW");
+    if (newLbl.empty()) newLbl = Tr(MSTR_WORD_NEW);
+    return FormatNotificationRow(body, dt, isUnread, newLbl);
+}
+
+static bool NavOwnsNotifications() {
+    if (!g_navEnabled || g_objIdx_notifications < 0) return false;
+    return GetInstanceId(g_savedSelf, g_savedOther, g_objIdx_notifications) > 0;
+}
+
+// 1 = Up, 2 = Down, 3 = Left/PgUp, 4 = Right/PgDn, 5 = Home, 6 = End, 7 = Space (re-read)
+static int PollNotificationsKey() {
+    int vkW = g_fn_variable_global_get ? (int)ReadGlobalReal("mapW", 0.0) : 0;
+    int vkS = g_fn_variable_global_get ? (int)ReadGlobalReal("mapS", 0.0) : 0;
+    int vkA = g_fn_variable_global_get ? (int)ReadGlobalReal("mapA", 0.0) : 0;
+    int vkD = g_fn_variable_global_get ? (int)ReadGlobalReal("mapD", 0.0) : 0;
+    if (KeyDownAny(VK_UP) || KeyDownAny('W') || (vkW >= 8 && vkW <= 254 && KeyDownAny(vkW)))
+        return 1;
+    if (KeyDownAny(VK_DOWN) || KeyDownAny('S') || (vkS >= 8 && vkS <= 254 && KeyDownAny(vkS)))
+        return 2;
+    if (KeyDownAny(VK_LEFT) || KeyDownAny('A') || KeyDownAny(VK_PRIOR) || (vkA >= 8 && vkA <= 254 && KeyDownAny(vkA)))
+        return 3;
+    if (KeyDownAny(VK_RIGHT) || KeyDownAny('D') || KeyDownAny(VK_NEXT) || (vkD >= 8 && vkD <= 254 && KeyDownAny(vkD)))
+        return 4;
+    if (KeyDownAny(VK_HOME))  return 5;
+    if (KeyDownAny(VK_END))   return 6;
+    if (KeyDownAny(VK_SPACE)) return 7;
+    return 0;
+}
+
+static void NotificationsBuild(graph::GraphBuilder& b) {
+    int n = NotificationsCount();
+    int unread = (n > 0) ? NotificationsUnreadCount(n) : 0;
+    std::string hdr = FormatNotificationsHeader(
+        CallLczRaw("L_MENU_NOTIFICATIONS"),
+        CallLczRaw("L_MENU_NOTIFICATIONS_UNREAD"),
+        unread);
+    b.PushContext(hdr);
+    if (n <= 0) {
+        graph::NodeVtable vt;
+        vt.Announcements.push_back(graph::NodeAnnouncement([]() -> std::string {
+            return NotificationsEmptyText();
+        }, graph::kind::Label));
+        b.Add(graph::ControlId::Structural("notif:empty"), vt);
+    } else {
+        for (int i = 1; i <= n; i++) {
+            graph::NodeVtable vt;
+            vt.Announcements.push_back(graph::NodeAnnouncement([i]() -> std::string {
+                std::string s = NotificationsReadEntry(i);
+                return s.empty() ? TrFmt(MSTR_ENTRY_NUM, std::to_string(i)) : s;
+            }, graph::kind::Label));
+            b.Add(graph::ControlId::Structural("notif:" + std::to_string(i)), vt);
+        }
+    }
+    b.PopContext();
+}
+
+static void NotificationsSync(bool immediate) {
+    if (!g_navigator) return;
+    int n = NotificationsCount();
+    if (n <= 0) {
+        if (immediate) {
+            g_notifCurIdx     = 0;
+            g_notifHeldKey    = PollNotificationsKey();
+            g_notifHoldFrames = 0;
+            g_notifIgnoreHeld = (g_notifHeldKey != 0);
+            g_navigator->SyncToStructural(graph::ControlId::Structural("notif:empty"));
+            return;
+        }
+        int curKey = PollNotificationsKey();
+        if (g_notifIgnoreHeld) {
+            if (curKey == 0) { g_notifIgnoreHeld = false; g_notifHeldKey = 0; g_notifHoldFrames = 0; }
+            return;
+        }
+        if (curKey == 0) {
+            g_notifHeldKey = 0;
+            g_notifHoldFrames = 0;
+        } else if (curKey != g_notifHeldKey) {
+            g_notifHeldKey = curKey;
+            g_notifHoldFrames = 0;
+            if (curKey == 1 || curKey == 2 || curKey == 7) {
+                SpeakText(NotificationsEmptyText().c_str(), true);
+            }
+        }
+        return;
+    }
+
+    if (immediate || g_notifCurIdx < 1 || g_notifCurIdx > n) {
+        g_notifCurIdx     = 1; // Start at newest notification (top of panel)
+        g_notifHeldKey    = PollNotificationsKey();
+        g_notifHoldFrames = 0;
+        g_notifIgnoreHeld = (g_notifHeldKey != 0);
+        g_navigator->SyncToStructural(graph::ControlId::Structural("notif:1"));
+        return;
+    }
+
+    int curKey = PollNotificationsKey();
+    if (g_notifIgnoreHeld) {
+        if (curKey == 0) { g_notifIgnoreHeld = false; g_notifHeldKey = 0; g_notifHoldFrames = 0; }
+        return;
+    }
+
+    bool fire = false;
+    if (curKey == 0) {
+        g_notifHeldKey = 0;
+        g_notifHoldFrames = 0;
+    } else if (curKey != g_notifHeldKey) {
+        g_notifHeldKey = curKey;
+        g_notifHoldFrames = 0;
+        fire = true;
+    } else {
+        g_notifHoldFrames++;
+        if (curKey <= 4 && g_notifHoldFrames >= 18 && (g_notifHoldFrames - 18) % 4 == 0)
+            fire = true;
+    }
+    if (!fire) return;
+
+    if (curKey == 7) {
+        std::string entry = NotificationsReadEntry(g_notifCurIdx);
+        if (entry.empty()) entry = TrFmt(MSTR_ENTRY_NUM, std::to_string(g_notifCurIdx));
+        std::string msg = entry + ", " + TrPosOf(g_notifCurIdx, n);
+        SpeakText(msg.c_str(), true);
+        return;
+    }
+
+    int nextIdx = StepNotificationCursor(g_notifCurIdx, n, curKey);
+    if (nextIdx != g_notifCurIdx) {
+        g_notifCurIdx = nextIdx;
+        g_navigator->SyncToStructural(graph::ControlId::Structural("notif:" + std::to_string(g_notifCurIdx)));
+    } else {
+        std::string entry = NotificationsReadEntry(g_notifCurIdx);
+        if (entry.empty()) entry = TrFmt(MSTR_ENTRY_NUM, std::to_string(g_notifCurIdx));
+        bool isTop = (curKey == 1 || curKey == 3 || curKey == 5) ||
+                     (g_notifCurIdx == 1 && curKey != 2 && curKey != 4 && curKey != 6);
+        std::string msg = std::string(Tr(isTop ? MSTR_TOP : MSTR_BOTTOM)) + ". " + entry +
+                          ", " + TrPosOf(g_notifCurIdx, n);
+        SpeakText(msg.c_str(), true);
+    }
+}
+
+static void RegisterNotificationsScreen(nav::ScreenManager& mgr) {
+    g_notificationsScreen.ScreenName = "";
+    g_notificationsScreen.Layer      = 15;
+    g_notificationsScreen.LiveWatch  = false;
+    g_notificationsScreen.IsActive   = []() -> bool { return NavOwnsNotifications(); };
+    g_notificationsScreen.Build      = NotificationsBuild;
+    g_notificationsScreen.OnPush     = []() {
+        g_notifCurIdx = 0; g_notifHeldKey = 0; g_notifHoldFrames = 0; g_notifIgnoreHeld = false;
+    };
+    g_notificationsScreen.OnPop      = []() {
+        g_notifCurIdx = 0; g_notifHeldKey = 0; g_notifHoldFrames = 0; g_notifIgnoreHeld = false;
+    };
+    g_notificationsScreen.OnFocus    = []() { NotificationsSync(true); };
+    g_notificationsScreen.OnUpdate   = []() { NotificationsSync(false); };
+    mgr.Register(&g_notificationsScreen);
 }
 
 // --- Battle Creature Inspection (obj_inspect + obj_battletargetselector) ---
@@ -16058,6 +16277,7 @@ static void RegisterListScreens(nav::ScreenManager& mgr) {
     RegisterListScreen(mgr, &g_bestiaryScreen);
     RegisterSpellBookScreen(mgr);
     RegisterHistoryScreen(mgr);
+    RegisterNotificationsScreen(mgr);
     RegisterInspectScreen(mgr);
     RegisterTutorialScreen(mgr);
     RegisterAchieveMenuScreen(mgr);
@@ -17034,6 +17254,7 @@ static bool NavOwnsObject(int objIdx) {
     if (objIdx == g_objIdx_mastery         && ListClaims(&g_masteryScreen))   return true;
     if (objIdx == g_objIdx_achievefilter   && ListClaims(&g_achieveFilterScreen)) return true;
     if ((objIdx == g_objIdx_lasthistory || objIdx == g_objIdx_history) && NavOwnsHistory()) return true;
+    if (objIdx == g_objIdx_notifications   && NavOwnsNotifications()) return true;
     if (objIdx == g_objIdx_codex           && ListClaims(&g_codexScreen))     return true;
     if (objIdx == g_objIdx_blessinglist    && ListClaims(&g_blessingScreen))  return true;
     if (objIdx == g_objIdx_bsforge         && ListClaims(&g_forgeScreen))     return true;
@@ -18956,6 +19177,7 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
             else if (strcmp(n, "obj_mastery") == 0) g_objIdx_mastery = objIdx;
             else if (strcmp(n, "obj_lasthistory") == 0) g_objIdx_lasthistory = objIdx;
             else if (strcmp(n, "obj_history") == 0) g_objIdx_history = objIdx;
+            else if (strcmp(n, "obj_notifications") == 0) g_objIdx_notifications = objIdx;
             else if (strcmp(n, "obj_inspect") == 0) g_objIdx_inspect = objIdx;
             else if (strcmp(n, "obj_battletargetselector") == 0) g_objIdx_battletargetselector = objIdx;
             else if (strcmp(n, "obj_Control") == 0) g_objIdx_Control = objIdx;
@@ -19042,6 +19264,7 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
                     // Exclude screens that manage their own Up/Down polling directly
                     if (top != &g_battleSpellScreen && top != &g_tutorialScreen &&
                         top != &g_achieveMenuScreen && top != &g_historyScreen &&
+                        top != &g_notificationsScreen &&
                         top != &g_altarBlessScreen &&
                         top != &g_victoryScreen && top != &g_creditsScreen &&
                         top != &g_splashScreen && top != &g_modMenuScreen) {

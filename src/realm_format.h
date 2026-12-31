@@ -2855,3 +2855,87 @@ static inline std::string FormatGuideDirectionSpoken(const char* dir, int legSte
     }
     return std::string(locDir);
 }
+
+// ============================================================
+// Notifications Screen (obj_notifications — opened via F or Menu)
+// Verified against gml_Object_obj_notifications_Create_0/Destroy_0/Draw_64/KeyPress_70/KeyPress_81,
+// gml_Script_scr_NotificationAdd, and gml_Script_scr_NotificationText:
+//  - global.notifications is a count-at-0 array (cap 23): [1] = newest, [N] = oldest.
+//  - Each entry is an obj_notification instance with .datetime, .read (0=unread, 1=read).
+//  - Closing obj_notifications marks all obj_notification instances read = true.
+// ============================================================
+
+static constexpr int kMaxNotificationsCap = 23;
+
+// Header for obj_notifications: uses L_MENU_NOTIFICATIONS_UNREAD ("Notifications ({1})") when
+// unreadCount > 0, or L_MENU_NOTIFICATIONS ("Notifications") when all are read / empty.
+static inline std::string FormatNotificationsHeader(const std::string& baseTitle,
+                                                    const std::string& unreadTpl,
+                                                    int unreadCount) {
+    std::string title = baseTitle.empty() ? std::string("Notifications") : baseTitle;
+    if (unreadCount <= 0) return title;
+    std::string cnt = std::to_string(unreadCount);
+    size_t ph = unreadTpl.find("{1}");
+    if (ph != std::string::npos) {
+        std::string out = unreadTpl;
+        out.replace(ph, 3, cnt);
+        return out;
+    }
+    return title + " (" + cnt + ")";
+}
+
+// Format a single notification entry in screen-reader-friendly order:
+//   Unread -> "<New>. <body>. <datetime>"
+//   Read   -> "<body>. <datetime>"
+// Puts the message ahead of the timestamp so rapid arrowing speaks the event immediately.
+static inline std::string FormatNotificationRow(const std::string& body,
+                                                const std::string& datetime,
+                                                bool isUnread,
+                                                const std::string& newLabel) {
+    auto trim = [](std::string s) {
+        size_t a = 0;
+        while (a < s.size() && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) a++;
+        size_t b = s.size();
+        while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) b--;
+        return s.substr(a, b - a);
+    };
+    std::string b = trim(body);
+    std::string d = trim(datetime);
+    if (b.empty() && d.empty()) return std::string();
+
+    std::string out;
+    if (isUnread) {
+        std::string tag = trim(newLabel);
+        if (tag.empty()) tag = "New";
+        out = EndWithPeriod(tag);
+        if (!b.empty() || !d.empty()) out += " ";
+    }
+    if (!b.empty()) {
+        out += b;
+    }
+    if (!d.empty()) {
+        if (!out.empty()) {
+            out = EndWithPeriod(out) + " " + d;
+        } else {
+            out = d;
+        }
+    }
+    return out;
+}
+
+// Compute the next 1-based cursor index for the notifications list (1 = newest, count = oldest).
+// action: 1 = Up (-1), 2 = Down (+1), 3 = Left/PgUp (-5), 4 = Right/PgDn (+5), 5 = Home (1), 6 = End (count).
+static inline int StepNotificationCursor(int curIdx, int count, int action) {
+    if (count <= 0) return 0;
+    if (curIdx < 1) curIdx = 1;
+    if (curIdx > count) curIdx = count;
+    switch (action) {
+        case 1: return (curIdx > 1) ? (curIdx - 1) : 1;
+        case 2: return (curIdx < count) ? (curIdx + 1) : count;
+        case 3: return (curIdx > 5) ? (curIdx - 5) : 1;
+        case 4: return (curIdx + 5 < count) ? (curIdx + 5) : count;
+        case 5: return 1;
+        case 6: return count;
+        default: return curIdx;
+    }
+}

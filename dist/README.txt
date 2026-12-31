@@ -125,6 +125,11 @@ Screen-Specific Reading Controls:
 - Battle History / Combat Log: Up/Down (or W/S) moves entry by entry,
   Left/Right or PageUp/PageDown jumps pages, Home/End jumps to the
   first or last entry.
+- Notifications (F in the overworld, or Escape Menu -> Notifications):
+  Opens at the newest notification and marks unread entries as "New".
+  Up/Down (or W/S) steps through notifications, Left/Right or
+  PageUp/PageDown jumps 5 at a time, Home/End jumps to the newest or
+  oldest, Space re-reads, and F or Q closes the screen.
 
 
 CONTROLLER
@@ -140,8 +145,8 @@ and RB are L1 and R1, View is Share and Menu is Options. On Nintendo,
 LT is ZL, LB and RB are L and R, View is Minus and Menu is Plus.
 
 Menus, battles, dialogs and the mod's own reading screens (tutorials,
-battle history, achievements, blessings) follow the D-pad and the left
-stick, exactly like the arrow keys.
+battle history, notifications, achievements, blessings) follow the
+D-pad and the left stick, exactly like the arrow keys.
 
 The game never uses the shoulder buttons, the triggers, View, Menu or
 the stick clicks, so the mod uses them. Holding LT turns on the "mod

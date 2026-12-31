@@ -5234,6 +5234,54 @@ TEST(sort_headers_clean_sortname_and_spec_chooser_f_hints) {
     ASSERT(strstr(Tr(MSTR_PRESS_E_CANCEL_B), "F") != nullptr);
 }
 
+TEST(notifications_header_row_formatting_and_cursor) {
+    // Header formatting: unread vs all read, localized templates, and fallbacks
+    ASSERT_STR_EQ(FormatNotificationsHeader("Notifications", "Notifications ({1})", 0).c_str(),
+                  "Notifications");
+    ASSERT_STR_EQ(FormatNotificationsHeader("Notifications", "Notifications ({1})", 3).c_str(),
+                  "Notifications (3)");
+    ASSERT_STR_EQ(FormatNotificationsHeader("Benachrichtigungen", "Benachrichtigungen ({1})", 5).c_str(),
+                  "Benachrichtigungen (5)");
+    ASSERT_STR_EQ(FormatNotificationsHeader("", "", 2).c_str(),
+                  "Notifications (2)");
+    ASSERT_STR_EQ(FormatNotificationsHeader("", "", 0).c_str(),
+                  "Notifications");
+
+    // Row formatting: message body ahead of timestamp, unread tag, smart punctuation
+    ASSERT_STR_EQ(
+        FormatNotificationRow("Knowledge Increased: Abyssal Wisp (Rank E)", "12/31/2026 16:45", true, "New").c_str(),
+        "New. Knowledge Increased: Abyssal Wisp (Rank E). 12/31/2026 16:45");
+    ASSERT_STR_EQ(
+        FormatNotificationRow("You completed a Prophecy task!", "12/31/2026 16:45", true, "New").c_str(),
+        "New. You completed a Prophecy task! 12/31/2026 16:45");
+    ASSERT_STR_EQ(
+        FormatNotificationRow("Project Ready For Turn-In: Blacksmith", "12/31/2026 16:40", false, "New").c_str(),
+        "Project Ready For Turn-In: Blacksmith. 12/31/2026 16:40");
+    ASSERT_STR_EQ(
+        FormatNotificationRow("Title Unlocked: Explorer", "", false, "New").c_str(),
+        "Title Unlocked: Explorer");
+    ASSERT_STR_EQ(
+        FormatNotificationRow("  Title Unlocked: Explorer  ", "", true, "").c_str(),
+        "New. Title Unlocked: Explorer");
+    ASSERT_STR_EQ(
+        FormatNotificationRow("", "", true, "New").c_str(),
+        "");
+
+    // Cursor stepping: 1 = newest (top), count = oldest (bottom)
+    ASSERT(StepNotificationCursor(1, 0, 2) == 0);
+    ASSERT(StepNotificationCursor(1, 12, 1) == 1);   // Up at top clamps to 1
+    ASSERT(StepNotificationCursor(1, 12, 2) == 2);   // Down moves to 2
+    ASSERT(StepNotificationCursor(12, 12, 2) == 12); // Down at bottom clamps to 12
+    ASSERT(StepNotificationCursor(12, 12, 1) == 11); // Up moves to 11
+    ASSERT(StepNotificationCursor(3, 12, 3) == 1);   // PageUp (-5) clamps to 1
+    ASSERT(StepNotificationCursor(8, 12, 3) == 3);   // PageUp (-5) -> 3
+    ASSERT(StepNotificationCursor(3, 12, 4) == 8);   // PageDown (+5) -> 8
+    ASSERT(StepNotificationCursor(10, 12, 4) == 12); // PageDown (+5) clamps to 12
+    ASSERT(StepNotificationCursor(7, 12, 5) == 1);   // Home -> 1 (newest)
+    ASSERT(StepNotificationCursor(2, 12, 6) == 12);  // End -> 12 (oldest)
+    ASSERT(kMaxNotificationsCap == 23);
+}
+
 int main() {
     printf("=== Siralim Ultimate Accessibility Proxy Tests ===\n\n");
 
@@ -5610,6 +5658,9 @@ int main() {
 
     printf("\n[Universal Sorting & F-Key Screen Hints]\n");
     RUN_TEST(sort_headers_clean_sortname_and_spec_chooser_f_hints);
+
+    printf("\n[Notifications Screen (obj_notifications)]\n");
+    RUN_TEST(notifications_header_row_formatting_and_cursor);
 
     printf("\n=== Results: %d/%d passed", g_testsPassed, g_testsRun);
     if (g_testsFailed > 0) {
