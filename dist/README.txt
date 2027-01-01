@@ -115,10 +115,11 @@ Screen-Specific Reading Controls:
 - Tutorial popups: Up/Down (or W/S) steps paragraph by paragraph,
   Left/Home (or A) jumps to the full tutorial, Space/Right (or D)
   re-reads the current paragraph.
-- Achievements browser: Up/Down (or W/S) steps through every
-  achievement in the category as one list ("N of total"), Home/End
-  jump to the first or last, Space re-reads. Left/Right (or A/D)
-  still change the game's page and jump to its first achievement.
+- Achievements browser: Up/Down (or W/S and remapped keys) steps
+  through every achievement in the opened category as one list ("N of
+  total"), PageUp/PageDown jump a full page (9 items), Home/End jump
+  to the first or last, Space re-reads, and Left/Right (or A/D) flip
+  pages. Press Q/Escape to return to the category list.
 - God Blessings (God Altar, or E on a god in Codex, Blessings of the
   Gods): Up/Down (or W/S) steps through each unlocked blessing,
   Home/End jump, Space re-reads, Left/Right change pages.

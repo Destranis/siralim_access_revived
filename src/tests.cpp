@@ -5282,6 +5282,72 @@ TEST(notifications_header_row_formatting_and_cursor) {
     ASSERT(kMaxNotificationsCap == 23);
 }
 
+TEST(achievements_browser_swallow_paging_cursor_and_line) {
+    // WndProc Up/Down swallow guard: only bare Up/Down/W/S/mapW/mapS while obj_achievemenu is top
+    ASSERT(!ShouldSwallowAchieveNavKey(false, VK_DOWN, false, false, false, 'I', 'K'));
+    ASSERT(!ShouldSwallowAchieveNavKey(false, 'W', false, false, false, 'I', 'K'));
+    ASSERT(ShouldSwallowAchieveNavKey(true, VK_UP, false, false, false, 0, 0));
+    ASSERT(ShouldSwallowAchieveNavKey(true, VK_DOWN, false, false, false, 0, 0));
+    ASSERT(ShouldSwallowAchieveNavKey(true, 'W', false, false, false, 0, 0));
+    ASSERT(ShouldSwallowAchieveNavKey(true, 'S', false, false, false, 0, 0));
+    ASSERT(ShouldSwallowAchieveNavKey(true, 'I', false, false, false, 'I', 'K'));
+    ASSERT(ShouldSwallowAchieveNavKey(true, 'K', false, false, false, 'I', 'K'));
+    // Modifier combos and all non-Up/Down keys (Left/Right/A/D/Q/Esc/Space/PgUp/PgDn/Home/End) pass through
+    ASSERT(!ShouldSwallowAchieveNavKey(true, VK_DOWN, true, false, false, 'I', 'K'));
+    ASSERT(!ShouldSwallowAchieveNavKey(true, 'W', false, true, false, 'I', 'K'));
+    ASSERT(!ShouldSwallowAchieveNavKey(true, VK_UP, false, false, true, 'I', 'K'));
+    ASSERT(!ShouldSwallowAchieveNavKey(true, VK_LEFT, false, false, false, 'I', 'K'));
+    ASSERT(!ShouldSwallowAchieveNavKey(true, VK_RIGHT, false, false, false, 'I', 'K'));
+    ASSERT(!ShouldSwallowAchieveNavKey(true, 'A', false, false, false, 'I', 'K'));
+    ASSERT(!ShouldSwallowAchieveNavKey(true, 'D', false, false, false, 'I', 'K'));
+    ASSERT(!ShouldSwallowAchieveNavKey(true, 'Q', false, false, false, 'I', 'K'));
+    ASSERT(!ShouldSwallowAchieveNavKey(true, VK_ESCAPE, false, false, false, 'I', 'K'));
+    ASSERT(!ShouldSwallowAchieveNavKey(true, VK_SPACE, false, false, false, 'I', 'K'));
+    ASSERT(!ShouldSwallowAchieveNavKey(true, VK_HOME, false, false, false, 'I', 'K'));
+    ASSERT(!ShouldSwallowAchieveNavKey(true, VK_END, false, false, false, 'I', 'K'));
+    ASSERT(!ShouldSwallowAchieveNavKey(true, VK_PRIOR, false, false, false, 'I', 'K'));
+    ASSERT(!ShouldSwallowAchieveNavKey(true, VK_NEXT, false, false, false, 'I', 'K'));
+
+    // Visual page calculation (9 per page, matching obj_achievemenu_Draw_64)
+    ASSERT(kAchieveItemsPerPage == 9);
+    ASSERT(AchievePageForIndex(1, 0) == 1);
+    ASSERT(AchievePageForIndex(1, 145) == 1);
+    ASSERT(AchievePageForIndex(9, 145) == 1);
+    ASSERT(AchievePageForIndex(10, 145) == 2);
+    ASSERT(AchievePageForIndex(145, 145) == 17);
+    ASSERT(AchievePageForIndex(613, 613) == 69);
+    ASSERT(AchievePageForIndex(1675, 1675) == 187);
+
+    // Cursor stepping across pages and bounds
+    ASSERT(StepAchieveCursor(1, 0, 2) == 0);
+    ASSERT(StepAchieveCursor(1, 25, 1) == 1);
+    ASSERT(StepAchieveCursor(1, 25, 2) == 2);
+    ASSERT(StepAchieveCursor(25, 25, 2) == 25);
+    ASSERT(StepAchieveCursor(25, 25, 1) == 24);
+    ASSERT(StepAchieveCursor(5, 25, 6) == 1);    // PageUp clamps at 1
+    ASSERT(StepAchieveCursor(15, 25, 6) == 6);   // PageUp (-9)
+    ASSERT(StepAchieveCursor(1, 25, 7) == 10);   // PageDown (+9)
+    ASSERT(StepAchieveCursor(20, 25, 7) == 25);  // PageDown clamps at total
+    ASSERT(StepAchieveCursor(12, 25, 4) == 1);   // Home
+    ASSERT(StepAchieveCursor(12, 25, 5) == 25);  // End
+
+    // Single uninterrupted spoken utterance (with and without page prefix)
+    SetModLanguageIndex(0);
+    ASSERT_STR_EQ(
+        FormatAchieveBrowserLine("Attacker II, 3 of 250, 2 points. Attack 250 times.", 2, 613).c_str(),
+        "Attacker II, 3 of 250, 2 points. Attack 250 times., 2 of 613");
+    ASSERT_STR_EQ(
+        FormatAchieveBrowserLine("Well Traveled X, 0 of 10000, 10 points. Visit 10,000 Realms.",
+                                 145, 145, "Page 17 of 17").c_str(),
+        "Page 17 of 17, Well Traveled X, 0 of 10000, 10 points. Visit 10,000 Realms., 145 of 145");
+    ASSERT_STR_EQ(
+        FormatAchieveBrowserLine("", 3, 5).c_str(),
+        "Achievement 3, 3 of 5");
+    ASSERT_STR_EQ(
+        FormatAchieveBrowserLine("Only One, Completed, 1 point.", 1, 1).c_str(),
+        "Only One, Completed, 1 point.");
+}
+
 int main() {
     printf("=== Siralim Ultimate Accessibility Proxy Tests ===\n\n");
 
@@ -5661,6 +5727,9 @@ int main() {
 
     printf("\n[Notifications Screen (obj_notifications)]\n");
     RUN_TEST(notifications_header_row_formatting_and_cursor);
+
+    printf("\n[Achievements Browser (obj_achievemenu)]\n");
+    RUN_TEST(achievements_browser_swallow_paging_cursor_and_line);
 
     printf("\n=== Results: %d/%d passed", g_testsPassed, g_testsRun);
     if (g_testsFailed > 0) {

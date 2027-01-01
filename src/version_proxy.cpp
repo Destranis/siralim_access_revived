@@ -1508,6 +1508,7 @@ static GM_BuiltinFunc g_fn_variable_global_set = NULL;
 static GM_BuiltinFunc g_fn_variable_global_exists = NULL;
 static GM_BuiltinFunc g_fn_variable_global_get_names = NULL;
 static GM_BuiltinFunc g_fn_variable_instance_get = NULL;
+static GM_BuiltinFunc g_fn_variable_instance_set = NULL;
 static GM_BuiltinFunc g_fn_variable_instance_exists = NULL;
 static GM_BuiltinFunc g_fn_variable_instance_get_names = NULL;
 static GM_BuiltinFunc g_fn_instance_find = NULL;
@@ -2194,6 +2195,19 @@ static double ReadInstanceReal(CInstance* self, CInstance* other, double instId,
     g_fn_variable_instance_get(val, self, other, 2, getArgs);
     if (val.kind == KIND_UNDEFINED) return defaultVal;
     return RValueToDouble(val);
+}
+
+// Helper: write a real value to an instance variable (main thread only)
+static void WriteInstanceReal(CInstance* self, CInstance* other, double instId, const char* varName, double value) {
+    if (!g_fn_variable_instance_set || !self || instId <= 0 || !varName) return;
+    RValue setArgs[3];
+    MakeRealRValue(&setArgs[0], instId);
+    RefString ref;
+    MakeStringRValue(&setArgs[1], &ref, varName);
+    MakeRealRValue(&setArgs[2], value);
+    RValue res;
+    memset(&res, 0, sizeof(res));
+    g_fn_variable_instance_set(res, self, other, 3, setArgs);
 }
 
 // Helper: check if an instance variable exists
@@ -8538,23 +8552,34 @@ static void RegisterTutorialScreen(nav::ScreenManager& mgr) {
 }
 
 // ============================================================
-// Achievements Browser (obj_achievemenu) — graph-a11y kernel port (reworked 2026-12-26).
-// The game's list lives in `ach` (1-based, ach[0] = count; Draw shows 9 per page:
-// focus = (page-1)*9 + i) and the game itself only pages with Left/Right (A/D).
-// For a screen reader that paging is awkward, so the mod presents the WHOLE category as one
-// continuous list: Up/Down (W/S) step through every achievement ("N of total") across page
-// boundaries, Space re-reads, Home/End jump to first/last. Left/Right still flip the game's page;
-// the cursor then jumps to that page's first achievement and the page number is spoken.
-// One node is declared per frame (the focused achievement) with its own position text and no
-// live-watch, so each move is spoken exactly once (the old per-page build double-read every item).
+// Achievements Browser (obj_achievemenu) — graph-a11y kernel port.
+// Verified from obj_achievemenu_Create_0/Draw_64/KeyPress_65/68/81 and obj_menu_KeyPress_83/87:
+// - The game's list lives in `ach` (1-based, ach[0] = count; Draw shows 9 per page:
+//   focus = (page-1)*9 + i) and obj_achievemenu itself only handles Left/Right (A/D) to flip
+//   pages and Q to close.
+// - obj_menu intentionally omits obj_achievemenu from its Up/Down (W/S) exclusion list so
+//   Up/Down switches achievement categories on the left while obj_achievemenu is open,
+//   destroying and recreating obj_achievemenu on every press.
+// - For screen-reader users, ModMenuWndProc swallows bare Up/Down/W/S/mapW/mapS WM_KEYDOWN
+//   (letting WM_KEYUP pass so no key can stick) ONLY while g_achieveMenuScreen is top-of-stack,
+//   so Up/Down browse achievements continuously inside the opened category (while Q returns to
+//   obj_menu's 11-category list). Anchor nodes keep the shared PushContext so the category name
+//   is spoken once on open instead of repeating on every step, and page flips combine
+//   "Page X of Y" into a single uninterrupted utterance.
 // ============================================================
 static nav::Screen g_achieveMenuScreen;
-static double g_achSyncedInst  = -1;
-static int    g_achSyncedPage  = -1;
-static int    g_achCurIdx      = 1;     // 1-based index into `ach` (whole category)
-static int    g_achHeldKey     = 0;
-static int    g_achHoldFrames  = 0;
-static bool   g_achIgnoreHeld  = false;
+static double g_achSyncedInst        = -1;
+static int    g_achSyncedPage        = -1;
+static int    g_achCurIdx            = 1;     // 1-based index into `ach` (whole category)
+static int    g_achPrevAnchorIdx     = -1;    // previous focused index (keeps PushContext LCA)
+static int    g_achPrev2AnchorIdx    = -1;
+static int    g_achHeldKey           = 0;
+static int    g_achHoldFrames        = 0;
+static bool   g_achIgnoreHeld        = false;
+static std::string g_achPendingPagePrefix;    // one-shot "Page X of Y" prepended on page flips
+static volatile bool g_achSwallowUpDown = false;
+static volatile int  g_achSwallowMapW   = 0;
+static volatile int  g_achSwallowMapS   = 0;
 
 static double AchieveMenuInstId() {
     if (!g_navEnabled || g_objIdx_achievemenu < 0) return -1;
@@ -8624,11 +8649,9 @@ static std::string AchieveMenuReadItem(double instId, int focus) {
     return FormatAchievementEntry(name, desc, reward, cur, goal, done);
 }
 
-static std::string AchieveMenuLine(double instId, int focus, int total) {
-    std::string s = AchieveMenuReadItem(instId, focus);
-    if (s.empty()) s = TrFmt(MSTR_ACHIEVEMENT_NUM, std::to_string(focus));
-    if (total > 1) s += ", " + TrPosOf(focus, total);
-    return s;
+static std::string AchieveMenuLine(double instId, int focus, int total,
+                                   const std::string& pagePrefix = std::string()) {
+    return FormatAchieveBrowserLine(AchieveMenuReadItem(instId, focus), focus, total, pagePrefix);
 }
 
 static void AchieveMenuBuild(graph::GraphBuilder& b) {
@@ -8637,28 +8660,49 @@ static void AchieveMenuBuild(graph::GraphBuilder& b) {
     int total = AchieveMenuTotal(instId);
 
     b.PushContext(AchieveMenuCategoryName(instId));
-    graph::NodeVtable vt;
-    vt.SpeaksOwnPosition = true;
     if (total <= 0) {
+        graph::NodeVtable vt;
+        vt.SpeaksOwnPosition = true;
         vt.Announcements.push_back(graph::NodeAnnouncement::Fixed(
             Tr(MSTR_NO_ACH_CAT), graph::kind::Label));
         b.Add(graph::ControlId::Structural("ach:none"), vt);
     } else {
-        int idx = g_achCurIdx;
-        if (idx < 1) idx = 1;
-        if (idx > total) idx = total;
-        vt.Announcements.push_back(graph::NodeAnnouncement(
-            [idx]() -> std::string {
-                double id = AchieveMenuInstId();
-                if (id <= 0) return std::string();
-                return AchieveMenuLine(id, idx, AchieveMenuTotal(id));
-            }, graph::kind::Label));
-        b.Add(graph::ControlId::Structural("ach:" + std::to_string(idx)), vt);
+        int cur = g_achCurIdx;
+        if (cur < 1) cur = 1;
+        if (cur > total) cur = total;
+
+        int emit[3] = { cur, g_achPrevAnchorIdx, g_achPrev2AnchorIdx };
+        int unique[3] = { 0, 0, 0 };
+        int emitCount = 0;
+        for (int k = 0; k < 3; k++) {
+            int idx = emit[k];
+            if (idx < 1 || idx > total) continue;
+            bool dup = false;
+            for (int j = 0; j < emitCount; j++) if (unique[j] == idx) { dup = true; break; }
+            if (!dup) unique[emitCount++] = idx;
+        }
+        for (int k = 0; k < emitCount; k++) {
+            int idx = unique[k];
+            graph::NodeVtable vt;
+            vt.SpeaksOwnPosition = true;
+            vt.Announcements.push_back(graph::NodeAnnouncement(
+                [idx]() -> std::string {
+                    double id = AchieveMenuInstId();
+                    if (id <= 0) return std::string();
+                    std::string prefix;
+                    if (idx == g_achCurIdx && !g_achPendingPagePrefix.empty()) {
+                        prefix = g_achPendingPagePrefix;
+                        g_achPendingPagePrefix.clear();
+                    }
+                    return AchieveMenuLine(id, idx, AchieveMenuTotal(id), prefix);
+                }, graph::kind::Label));
+            b.Add(graph::ControlId::Structural("ach:" + std::to_string(idx)), vt);
+        }
     }
     b.PopContext();
 }
 
-// 1 = up, 2 = down, 3 = re-read, 4 = home, 5 = end
+// 1 = up, 2 = down, 3 = re-read, 4 = home, 5 = end (shared by AltarBlessSync)
 static int PollAchieveMenuKey() {
     if      ((KeyDownAny(VK_UP))    || (KeyDownAny('W'))) return 1;
     else if ((KeyDownAny(VK_DOWN))  || (KeyDownAny('S'))) return 2;
@@ -8668,7 +8712,28 @@ static int PollAchieveMenuKey() {
     return 0;
 }
 
-static void AchieveMenuFocus(int idx) {
+// 1 = up, 2 = down, 3 = re-read, 4 = home, 5 = end, 6 = page up, 7 = page down
+static int PollAchieveBrowserKey() {
+    int vkW = g_fn_variable_global_get ? (int)ReadGlobalReal("mapW", 0.0) : 0;
+    int vkS = g_fn_variable_global_get ? (int)ReadGlobalReal("mapS", 0.0) : 0;
+    if (KeyDownAny(VK_UP)   || KeyDownAny('W') || (vkW >= 8 && vkW <= 254 && KeyDownAny(vkW))) return 1;
+    if (KeyDownAny(VK_DOWN) || KeyDownAny('S') || (vkS >= 8 && vkS <= 254 && KeyDownAny(vkS))) return 2;
+    if (KeyDownAny(VK_SPACE)) return 3;
+    if (KeyDownAny(VK_HOME))  return 4;
+    if (KeyDownAny(VK_END))   return 5;
+    if (KeyDownAny(VK_PRIOR)) return 6;
+    if (KeyDownAny(VK_NEXT))  return 7;
+    return 0;
+}
+
+static void AchieveMenuFocus(int idx, bool resetAnchors = false) {
+    if (resetAnchors) {
+        g_achPrev2AnchorIdx = -1;
+        g_achPrevAnchorIdx  = -1;
+    } else if (idx != g_achCurIdx) {
+        g_achPrev2AnchorIdx = g_achPrevAnchorIdx;
+        g_achPrevAnchorIdx  = g_achCurIdx;
+    }
     g_achCurIdx = idx;
     g_navigator->SyncToStructural(graph::ControlId::Structural("ach:" + std::to_string(idx)));
 }
@@ -8682,30 +8747,46 @@ static void AchieveMenuSync(bool immediate) {
     int pages = (int)ReadInstanceReal(g_savedSelf, g_savedOther, instId, "pages", 1.0);
     int total = AchieveMenuTotal(instId);
     if (page < 1) page = 1;
-    int pageFirst = (page - 1) * 9 + 1;
+    if (pages < 1) pages = 1;
+    int pageFirst = (page - 1) * kAchieveItemsPerPage + 1;
     if (pageFirst > total) pageFirst = 1;
 
     if (immediate || instId != g_achSyncedInst) {
         g_achSyncedInst = instId;
         g_achSyncedPage = page;
-        g_achHeldKey    = PollAchieveMenuKey();
+        g_achHeldKey    = PollAchieveBrowserKey();
         g_achHoldFrames = 0;
         g_achIgnoreHeld = (g_achHeldKey != 0);
-        AchieveMenuFocus(pageFirst);
+        g_achPendingPagePrefix.clear();
+        if (total <= 0) {
+            g_achPrev2AnchorIdx = -1;
+            g_achPrevAnchorIdx  = -1;
+            g_achCurIdx         = 1;
+            g_navigator->SyncToStructural(graph::ControlId::Structural("ach:none"));
+        } else {
+            AchieveMenuFocus(pageFirst, /*resetAnchors=*/true);
+        }
         return;
     }
     if (page != g_achSyncedPage) {
-        // The game flipped the page (Left/Right): land on that page's first achievement.
+        // The game flipped the page (Left/Right): land on that page's first achievement
+        // and combine "Page X of Y" into one uninterrupted utterance.
         g_achSyncedPage = page;
         if (total > 0) {
-            if (pages > 1)
-                SpeakText(TrPageOf(page, pages).c_str(), true);
-            AchieveMenuFocus(pageFirst);
+            std::string pagePrefix = (pages > 1) ? TrPageOf(page, pages) : std::string();
+            g_speechInterruptUntilMs = GetTickCount64() + 500;
+            if (pageFirst != g_achCurIdx) {
+                g_achPendingPagePrefix = pagePrefix;
+                AchieveMenuFocus(pageFirst, /*resetAnchors=*/false);
+            } else {
+                g_achPendingPagePrefix.clear();
+                SpeakText(AchieveMenuLine(instId, pageFirst, total, pagePrefix).c_str(), true);
+            }
         }
         return;
     }
 
-    int curKey = PollAchieveMenuKey();
+    int curKey = PollAchieveBrowserKey();
     if (g_achIgnoreHeld) {
         if (curKey == 0) { g_achIgnoreHeld = false; g_achHeldKey = 0; g_achHoldFrames = 0; }
         return;
@@ -8721,29 +8802,49 @@ static void AchieveMenuSync(bool immediate) {
         fire = true;
     } else {
         g_achHoldFrames++;
-        if (curKey <= 2 && g_achHoldFrames >= 22 && (g_achHoldFrames - 22) % 6 == 0)
+        if ((curKey <= 2 || curKey == 6 || curKey == 7) &&
+            g_achHoldFrames >= 22 && (g_achHoldFrames - 22) % 6 == 0)
             fire = true;
     }
-    if (!fire || total <= 0) return;
+    if (!fire) return;
+    if (total <= 0) {
+        if (curKey <= 3) SpeakText(Tr(MSTR_NO_ACH_CAT), true);
+        return;
+    }
     if (g_achCurIdx > total) g_achCurIdx = total;
 
     if (curKey == 3) {
+        g_achPendingPagePrefix.clear();
         SpeakText(AchieveMenuLine(instId, g_achCurIdx, total).c_str(), true);
         return;
     }
-    int nextIdx = g_achCurIdx;
-    if (curKey == 1) {
-        if (g_achCurIdx <= 1) { SpeakText(Tr(MSTR_TOP), true); return; }
-        nextIdx = g_achCurIdx - 1;
-    } else if (curKey == 2) {
-        if (g_achCurIdx >= total) { SpeakText(Tr(MSTR_BOTTOM), true); return; }
-        nextIdx = g_achCurIdx + 1;
-    } else if (curKey == 4) {
-        nextIdx = 1;
-    } else if (curKey == 5) {
-        nextIdx = total;
+
+    int nextIdx = StepAchieveCursor(g_achCurIdx, total, curKey);
+    if (nextIdx == g_achCurIdx) {
+        if (curKey == 1 || curKey == 6 || curKey == 4) {
+            SpeakText(total == 1 ? AchieveMenuLine(instId, 1, total).c_str() : Tr(MSTR_TOP), true);
+        } else if (curKey == 2 || curKey == 7 || curKey == 5) {
+            SpeakText(total == 1 ? AchieveMenuLine(instId, 1, total).c_str() : Tr(MSTR_BOTTOM), true);
+        }
+        return;
     }
-    if (nextIdx != g_achCurIdx) AchieveMenuFocus(nextIdx);
+
+    // Keep the game's visual page synced when crossing 9-item page boundaries so
+    // subsequent Left/Right page flips always step from the user's current position.
+    int targetPage = AchievePageForIndex(nextIdx, total);
+    if (targetPage > pages) targetPage = pages;
+    bool pageChanged = (targetPage != g_achSyncedPage);
+    if (pageChanged) {
+        WriteInstanceReal(g_savedSelf, g_savedOther, instId, "page", (double)targetPage);
+        g_achSyncedPage = targetPage;
+    }
+    if (pageChanged && pages > 1 && (curKey == 4 || curKey == 5 || curKey == 6 || curKey == 7)) {
+        g_achPendingPagePrefix = TrPageOf(targetPage, pages);
+    } else {
+        g_achPendingPagePrefix.clear();
+    }
+    g_speechInterruptUntilMs = GetTickCount64() + 500;
+    AchieveMenuFocus(nextIdx, /*resetAnchors=*/false);
 }
 
 static void RegisterAchieveMenuScreen(nav::ScreenManager& mgr) {
@@ -8752,14 +8853,15 @@ static void RegisterAchieveMenuScreen(nav::ScreenManager& mgr) {
     g_achieveMenuScreen.LiveWatch  = false;   // own position text; no live re-reads (caused repeats)
     g_achieveMenuScreen.IsActive   = []() -> bool { return NavOwnsAchieveMenu(); };
     g_achieveMenuScreen.Build      = AchieveMenuBuild;
-    g_achieveMenuScreen.OnPush     = []() {
+    auto reset = []() {
         g_achSyncedInst = -1; g_achSyncedPage = -1; g_achCurIdx = 1;
+        g_achPrevAnchorIdx = -1; g_achPrev2AnchorIdx = -1;
         g_achHeldKey = 0; g_achHoldFrames = 0; g_achIgnoreHeld = false;
+        g_achPendingPagePrefix.clear();
+        g_achSwallowUpDown = false;
     };
-    g_achieveMenuScreen.OnPop      = []() {
-        g_achSyncedInst = -1; g_achSyncedPage = -1; g_achCurIdx = 1;
-        g_achHeldKey = 0; g_achHoldFrames = 0; g_achIgnoreHeld = false;
-    };
+    g_achieveMenuScreen.OnPush     = reset;
+    g_achieveMenuScreen.OnPop      = reset;
     g_achieveMenuScreen.OnFocus    = []() { AchieveMenuSync(true); };
     g_achieveMenuScreen.OnUpdate   = []() { AchieveMenuSync(false); };
     mgr.Register(&g_achieveMenuScreen);
@@ -18272,19 +18374,38 @@ static LRESULT CALLBACK ModMenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         // Observe fresh key-downs for gameplay mod hotkeys using the exact same WM_KEYDOWN +
         // GetKeyState path that captures bindings inside Mod Settings (catches instant/synthetic
         // Fn keys, Numpad nav keys, and screen-reader pass-through keys that GetAsyncKeyState misses).
-        // Do NOT swallow here so normal game keys (Backspace in text boxes, PageUp/PageDown in
-        // Battle History, Home in Tutorials, etc.) continue working normally for the game.
+        // Do NOT swallow general keys here so normal game keys continue working normally.
         bool isRepeat = (lParam & 0x40000000) != 0;
         int vk = (int)(wParam & 0xFF);
+        bool ctrl  = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        bool shift = (GetKeyState(VK_SHIFT)   & 0x8000) != 0;
+        bool alt   = (GetKeyState(VK_MENU)    & 0x8000) != 0;
         if (!isRepeat && !IsModifierVk(vk)) {
             ModMenuKeyEvent ev;
             ev.vk       = vk;
-            ev.ctrl     = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-            ev.shift    = (GetKeyState(VK_SHIFT)   & 0x8000) != 0;
-            ev.alt      = (GetKeyState(VK_MENU)    & 0x8000) != 0;
+            ev.ctrl     = ctrl;
+            ev.shift    = shift;
+            ev.alt      = alt;
             ev.isRepeat = false;
             std::lock_guard<std::mutex> lk(g_modMenuKeyMx);
             if (g_hotkeyQueue.size() < 32) g_hotkeyQueue.push_back(ev);
+        }
+        // While obj_achievemenu is top-of-stack, swallow bare Up/Down/W/S/mapW/mapS WM_KEYDOWN
+        // (from keyboard and controller keybd_event simulation) so obj_menu underneath does not
+        // switch categories and recreate obj_achievemenu on every achievement step. WM_KEYUP is
+        // intentionally NOT swallowed so no key can ever stick in GameMaker's key table.
+        if (msg == WM_KEYDOWN &&
+            ShouldSwallowAchieveNavKey(g_achSwallowUpDown, vk, ctrl, shift, alt,
+                                       g_achSwallowMapW, g_achSwallowMapS)) {
+            return 0;
+        }
+    } else if (msg == WM_CHAR && g_achSwallowUpDown) {
+        int ch = (int)(wParam & 0xFF);
+        int up = (ch >= 'a' && ch <= 'z') ? (ch - 'a' + 'A') : ch;
+        if (up == 'W' || up == 'S' ||
+            (g_achSwallowMapW >= 'A' && g_achSwallowMapW <= 'Z' && up == g_achSwallowMapW) ||
+            (g_achSwallowMapS >= 'A' && g_achSwallowMapS <= 'Z' && up == g_achSwallowMapS)) {
+            return 0;
         }
     }
 
@@ -18305,6 +18426,7 @@ static void EnsureGameWndProcHooked(CInstance* self, CInstance* other) {
 }
 
 static void UninstallGameWndProcHook() {
+    g_achSwallowUpDown = false;
     if (g_gameHwnd && g_origWndProc && IsWindow(g_gameHwnd)) {
         SetWindowLongPtrW(g_gameHwnd, GWLP_WNDPROC, (LONG_PTR)g_origWndProc);
     }
@@ -18874,6 +18996,7 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
             { 0x78f2f70, &g_fn_variable_global_set,         "variable_global_set" },
             { 0x78f2dd0, &g_fn_variable_global_exists,      "variable_global_exists" },
             { 0x78f3540, &g_fn_variable_instance_get,       "variable_instance_get" },
+            { 0x78f3bf0, &g_fn_variable_instance_set,       "variable_instance_set" },
             { 0x78f3000, &g_fn_variable_instance_exists,    "variable_instance_exists" },
             { 0x78f3720, &g_fn_variable_instance_get_names, "variable_instance_get_names" },
             { 0x7908650, &g_fn_instance_find,               "instance_find" },
@@ -19243,6 +19366,14 @@ static void __cdecl Hooked_steam_gml_update(RValue& result, CInstance* self, CIn
                 if (!g_modMenuOpen && g_modMenuCloseCooldown == 6) {
                     // Pop g_modMenuScreen immediately on the same frame it closed
                     GetScreenManager().Tick();
+                }
+                {
+                    bool wantAchSwallow = (!g_modMenuOpen && g_screenMgr && g_screenMgr->Top() == &g_achieveMenuScreen);
+                    g_achSwallowUpDown = wantAchSwallow;
+                    if (wantAchSwallow && g_fn_variable_global_get) {
+                        g_achSwallowMapW = (int)ReadGlobalReal("mapW", 0.0);
+                        g_achSwallowMapS = (int)ReadGlobalReal("mapS", 0.0);
+                    }
                 }
                 // Single-item menu Up/Down re-read: when a kernel menu has only 1 item,
                 // pressing Up/Down/W/S (or remapped Up/Down) cannot move selection, so re-read it.

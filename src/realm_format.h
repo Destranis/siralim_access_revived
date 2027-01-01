@@ -2939,3 +2939,62 @@ static inline int StepNotificationCursor(int curIdx, int count, int action) {
         default: return curIdx;
     }
 }
+
+// Achievements browser (obj_achievemenu):
+// Verified from obj_achievemenu_Draw_64 (9 achievements per page) and obj_menu_KeyPress_83/87:
+// obj_menu keeps handling Up/Down (W/S/mapW/mapS) while obj_achievemenu is open to swap categories,
+// which collides with a screen-reader cursor browsing achievements inside the opened category.
+static const int kAchieveItemsPerPage = 9;
+
+// Returns true when WndProc should swallow a bare WM_KEYDOWN for Up/Down/W/S/mapW/mapS so
+// obj_menu does not switch categories behind obj_achievemenu. Modifier combos, Left/Right/A/D,
+// Q/Escape, and all other keys are never swallowed.
+static inline bool ShouldSwallowAchieveNavKey(bool achieveActive, int vk,
+                                              bool ctrl, bool shift, bool alt,
+                                              int mapW, int mapS) {
+    if (!achieveActive || ctrl || shift || alt) return false;
+    if (vk == 0x26 || vk == 0x28 || vk == 'W' || vk == 'S') return true; // VK_UP, VK_DOWN, W, S
+    if (mapW >= 8 && mapW <= 254 && vk == mapW) return true;
+    if (mapS >= 8 && mapS <= 254 && vk == mapS) return true;
+    return false;
+}
+
+// 1-based visual page number in obj_achievemenu for a 1-based achievement index (9 per page).
+static inline int AchievePageForIndex(int idx1Based, int total) {
+    if (total <= 0) return 1;
+    if (idx1Based < 1) idx1Based = 1;
+    if (idx1Based > total) idx1Based = total;
+    return ((idx1Based - 1) / kAchieveItemsPerPage) + 1;
+}
+
+// Next 1-based cursor index in obj_achievemenu.
+// action: 1 = Up (-1), 2 = Down (+1), 4 = Home (1), 5 = End (total), 6 = PageUp (-9), 7 = PageDown (+9).
+static inline int StepAchieveCursor(int curIdx, int total, int action) {
+    if (total <= 0) return 0;
+    if (curIdx < 1) curIdx = 1;
+    if (curIdx > total) curIdx = total;
+    switch (action) {
+        case 1: return (curIdx > 1) ? (curIdx - 1) : 1;
+        case 2: return (curIdx < total) ? (curIdx + 1) : total;
+        case 4: return 1;
+        case 5: return total;
+        case 6: return (curIdx > kAchieveItemsPerPage) ? (curIdx - kAchieveItemsPerPage) : 1;
+        case 7: return (curIdx + kAchieveItemsPerPage < total) ? (curIdx + kAchieveItemsPerPage) : total;
+        default: return curIdx;
+    }
+}
+
+// Format a single uninterrupted spoken utterance for an achievement entry, optionally prefixed
+// with a one-shot page announcement ("Page X of Y, <item>, N of total").
+static inline std::string FormatAchieveBrowserLine(const std::string& itemText,
+                                                   int focus, int total,
+                                                   const std::string& pagePrefix = std::string()) {
+    std::string body = itemText.empty()
+        ? TrFmt(MSTR_ACHIEVEMENT_NUM, std::to_string(focus))
+        : itemText;
+    std::string out;
+    if (!pagePrefix.empty()) out = pagePrefix + ", " + body;
+    else out = body;
+    if (total > 1) out += ", " + TrPosOf(focus, total);
+    return out;
+}
